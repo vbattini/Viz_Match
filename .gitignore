@@ -9,3 +9,13 @@ output/
 # Generated root-level run logs
 /*.log
 auth.json
+.env
+integration/node_modules/
+# Generated Midscene diagnostics may contain captured dashboard data.
+integration/midscene_run/log/
+integration/midscene_run/report/
+midscene_run/log/
+midscene_run/report/
+# Generated hierarchy exports are retained locally, not versioned.
+exports/
+integration/file.jpe

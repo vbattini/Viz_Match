@@ -20,6 +20,23 @@ record data discrepancies in a separate data-validation process. It is valid
 to report that a KPI is blank or missing when its displayed content fails to
 render, without judging the correctness of its number.
 
+For hierarchical tables or matrices, expand one level at a time until the
+verified terminal level, but capture and export only the final confirmed
+expansion state in addition to the initial state. Keep its screenshot and DOM
+header inventory keyed by page, visual, capture state, and level; do not export
+intermediate expansion levels as separate comparison rows. Preserve final
+row-header values in a separate data-evidence comparison; differences in row
+values alone are not visual failures. Power BI **More options > Export data**
+may supplement data validation, but it does not replace screenshots and DOM
+evidence for the rendered layout, indentation, or subtotals.
+The Excel/DOCX Visual & Functional log may also surface a concise final-export
+row-header summary. When a matching final hierarchy-expansion check exists,
+place a separate, clearly labeled data-evidence row immediately after that
+check so the header result remains independent; otherwise place the row near
+the final expansion capture. Its result describes the export comparison, not
+screenshot appearance, and must not contribute to screenshot-based visual
+mismatch counts. Keep full paths and examples in the dedicated worksheet.
+
 ## Evidence and inputs
 
 Use the available Base and Compare screenshots, `visual_comparision` worksheet,
@@ -54,15 +71,43 @@ cookies, storage-state contents, or access tokens in reports.
    metadata. Recognize types such as Table, Matrix, Bar Chart, Column Chart,
    Line Chart, Area Chart, KPI Card, Slicer/Dropdown, Text Box, Image, Header,
    and Button. If evidence is insufficient, report `Unidentified` and explain
-   why; never invent a type or default every visual to `Unknown`.
+   why; never invent a type or default every visual to `Unknown`. Preserve the
+   observed Table/Matrix structure for inventory and hierarchy operations, but
+   treat the two as equivalent for cross-dashboard type matching and report
+   both using the canonical label `Table`.
 5. **Match corresponding visuals.** Use title/name, stable ID, visual type,
    surrounding context, and geometry together. Position alone is not identity.
-   Keep ambiguous pairings separate and mark them `Unable to Verify`.
+   Keep ambiguous pairings separate and mark them `Unable to Verify`. A
+   Table-versus-Matrix label difference alone is not a visual mismatch.
 6. **Compare visual presentation.** For each matched visual, assess presence,
    blank/broken/rendered state, visual type, title, labels, position,
    dimensions, alignment, colors, fonts, headers, borders, spacing, legends,
    and scrollbars when visible. Do not infer styling details that the
    screenshot cannot support.
+   **Drill-down validation:** When drill-down is selected and passes, compare
+   only the column headers captured at verified drill-down levels. Then click
+   **Drill up** once for each drilled level until the target visual is verified
+   at the top level.
+   **Hierarchy expansion validation:** For expansion alone, first use
+   **Drill up** until the visual is verified at the top. Expand one level at a
+   time until the verified terminal level. Capture and compare column headers,
+   hierarchy row headers, and a screenshot only for that final confirmed
+   level; retain row-header lists as separate data evidence. Do not use
+   differing row values by themselves to fail visual presentation. After this
+   capture, export the target visual once using **More options → Export data →
+   Data with current layout**. If Power BI does not offer that option or the
+   download fails, mark the export `Unable to Verify`; do not fall back to
+   another format. Power BI may include rows beyond the visible level, so
+   report what the export contains rather than claiming it is limited to
+   visible rows. Compare downloaded workbooks separately from visual results;
+   never treat export differences as visual Pass/Fail.
+   If either dashboard has no verified terminal expansion level, skip the
+   export comparison row because there is no matched level to compare.
+   **State continuity:** When both drill-down and hierarchy expansion are
+   selected, return the visual to the top with **Drill up** after the
+   drill-down check, then begin expansion from the top. Do not reset the report
+   or clear slicers between these phases; startup slicer clearing remains
+   separate.
 7. **Compare dashboard and filter presentation separately.** Review dashboard
    title/header, branding, page layout, navigation, refresh-date placement,
    side panes, and filter placement. Compare each available filter's name,
@@ -103,8 +148,9 @@ dropdowns.
   visually consistent within the agreed tolerance; no material difference is
   supported by the evidence.
 - **Fail:** A confirmed visual is missing, blank/broken after loading has been
-  verified, has a different type, or has a material presentation/layout
-  difference. A confirmed filter mismatch is `Fail` in the filter log.
+  verified, has a different type other than the equivalent Table/Matrix
+  labels, or has a material presentation/layout difference. A confirmed filter
+  mismatch is `Fail` in the filter log.
 - **Unable to Verify:** Screenshot evidence is missing or obscured, loading
   remains incomplete, identity/alignment is ambiguous, or evidence is
   insufficient to confirm a match or difference.
@@ -136,15 +182,41 @@ that none was found). Do not use generic text such as “inspect screenshots for
 styling” as the only finding, and do not claim a check was performed when the
 required evidence is absent.
 
+For a passing Filter Validation row, state that the selected value matches on
+both dashboards. Say that the filter was applied successfully only when the
+workflow confirms the action. Mention that visuals rendered as expected only
+when the corresponding captured visual state also passed; otherwise say visual
+rendering is reported separately in Visual & Functional Validation. For a
+passing Visual & Functional row, use a complete sentence such as: “Visual
+checks passed, and all captured table column headers matched across both
+dashboards.” Keep “all captured” explicit when capture completeness is limited.
+
+For `Fail`, name the observed mismatch or error and which dashboard showed it.
+For `Unable to Verify`, state which evidence was missing, incomplete, or
+ambiguous. If the captured evidence does not provide a specific reason, say so
+instead of inventing one.
+For header failures, describe the actual label or column-order differences and
+include only a few examples; keep the full inventory in the `Column Headers`
+worksheet. Incomplete horizontal-scroll evidence is `Unable to Verify`, not a
+confirmed header mismatch.
+
 Examples:
 
 - Good: “Base displays the KPI value; Compare shows the same card with a blank
   value after loading completed.”
 - Good: “Both dashboards show the same table header and row styling; visible
   records are not evaluated in this visual check.”
+- Good: “The filter was applied successfully, and its selected value matches on
+  both dashboards. Visual rendering is assessed separately.”
+- Good: “Compare displays ‘Error fetching data for this visual’; Base rendered
+  usable data for the same captured filter state.”
+- Good: “Unable to verify the header comparison because the Compare capture
+  did not include the horizontal-scroll end.”
 - Bad: “Visual type, position and dimensions match. Inspect screenshots for
   styling.”
 - Bad: “Base and Compare data match” when only visual evidence was reviewed.
+- Bad: “Visuals are working as expected” when the corresponding visual state
+  failed or could not be verified.
 
 ## Excel deliverable
 
@@ -165,11 +237,53 @@ Create a workbook with these four validation worksheets:
 
    `ID | Page / Area | Visual Name | Action / Filter Applied | Expected Result | Base Visual Type | Compare Visual Type | Base Position | Compare Position | Base Size | Compare Size | Observation | Result | Base Dashboard Screenshot | Compare Dashboard Screenshot`
 
-For the Visual & Functional Validation Log, use this expected result:
+A final hierarchy export row-header comparison is listed as its own clearly
+labeled data-evidence row, immediately after a matching final-level
+hierarchy-expansion row when one exists; otherwise place it near the final
+expansion capture. Keep its export result distinct from screenshot-based
+visual findings and retain full path examples in the
+`Hierarchy Export Row Headers` worksheet.
+In Excel, set both dashboard visual types and **Visual / Check** to `Table`,
+and set **Visual Name** to `Hierarchy row-header export comparison (level N)`.
+In DOCX, use `Table` for Visual / Check and identify the export level in the
+action.
+For each captured filter state, create one Visual & Functional row per
+reliably matched data visual. Compare its rendered, blank, no-data, loading,
+or error state; do not compare table records, chart values, or KPI numbers.
+Keep slicers in the Filter Validation Log. If the visual identity or pairing
+is ambiguous, use **Unable to Verify** rather than pairing by position alone.
+For filtered-render checks in Excel, show the detected visual type in
+**Visual / Check** and the captured title or stable identity in **Visual Name**.
+Canonicalize both Matrix and Table to `Table`; do not use aggregate labels
+such as `Filtered dashboard visuals`.
 
-> The visual should render correctly and maintain consistent appearance, chart
-> type, positioning, dimensions, titles, labels and formatting across both
-> dashboards.
+For Pass rows in the Visual & Functional Validation Log, use a fixed
+expected-result sentence that is specific to the check and capture state.
+Examples:
+
+- Table headers: “All captured table column headers should match in spelling
+  and display order across both dashboards.”
+- Hierarchy export row headers: “Exported hierarchy row-header paths should
+  match in content and row order across both dashboards.” Keep a passing DOCX
+  row concise; detailed counts and examples belong in the
+  `Hierarchy Export Row Headers` worksheet. For Fail or Unable to Verify, keep
+  the evidence-based reason.
+- Drill-down or hierarchy expansion: identify the level and state that all
+  captured table column headers should match in spelling and display order.
+- Filtered rendering: use a fixed expectation specific to the visual name and
+  type, such as “Sales by Region (Bar Chart) should render on both dashboards
+  with the same visible rendering state and without a blank, error, or
+  unresolved loading condition; underlying data values are not compared.”
+- Visual type and presence: “The corresponding visual should be present on
+  both dashboards with the same detected visual type.”
+
+For Fail or Unable to Verify, use the evidence-based reason or state why the
+available evidence is insufficient. For failed or unverified filtered
+rendering, keep the Expected Result to the rendering outcome or error reason;
+do not repeat the scenario label or selected filter values there. In the DOCX
+Action / Filter Applied column, list the captured filter selections only; do
+not add scenario labels such as “Filter 1 filter state” or “Filter 2
+(cumulative) filter state.”
 
 Use unique IDs, avoid duplicate visual rows, and preserve page names. Record
 position as `(X, Y)` and size as `Width x Height` when available. If unavailable,
