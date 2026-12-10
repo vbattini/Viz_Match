@@ -1,0 +1,85 @@
+name: powerbi-dashboard-comparison-scenario
+
+dashboards:
+  - name: Dashboard A
+    url: "https://app.powerbi.com/groups/265017eb-3520-4bd2-bf34-8c4167b03c59/reports/b91af59d-0627-420a-8651-911c83cf6d16/c693b373e0b25eac7264?ctid=e7c6f609-f63a-4ec7-b71e-6734c4c9d231&experience=power-bi"
+  - name: Dashboard B
+    url: "https://app.powerbi.com/groups/0d355f4a-35da-4433-8da2-efeb6d06008e/reports/500a96e8-c030-445e-abfa-7abf6aea3c00/c693b373e0b25eac7264?ctid=e7c6f609-f63a-4ec7-b71e-6734c4c9d231&experience=power-bi"
+
+scenarios:
+  - id: generated_dashboard_validation
+    source: generator/template:dom_feature_extraction
+    page: current_report_page
+    visual: all_visuals
+    steps:
+      - action: open_dashboard
+        target: report_url
+      - action: wait_for_render
+        target: report_page
+      - action: initial_discovery
+        target: report_page
+        ai_hint: "Inventory visible pages, visuals, controls, filters, and interaction affordances."
+      - action: capture_screenshot
+        target: report_page
+        value: initial_page
+      - action: extract_all_report_features
+        target: report_page
+        ai_hint: "Extract every visible DOM feature and preserve labels, roles, geometry, and visual identity."
+      - action: extract_dom
+        target: report_page
+        ai_hint: "Extract the requested DOM information."
+      - action: find_drillable_visual
+        target: visual_container
+        ai_hint: "Find a visible visual with a drill-down control."
+      - action: drill_down
+        target: data_point_or_hierarchy
+        value: one_level
+        ai_hint: "Drill down exactly one hierarchy level and do not continue automatically."
+      - action: wait_for_render
+        target: drilled_visual
+      - action: extract_dom
+        target: drilled_visual
+        ai_hint: "Capture the DOM state after this single drill-down level."
+      - action: capture_screenshot
+        target: drilled_visual
+        value: drill_down_level_1
+      - action: extract_drill_through
+        target: visual_container
+        ai_hint: "Extract the requested drill-through information."
+      - action: expand_hierarchy
+        target: data_point_or_hierarchy
+        value: one_level
+        ai_hint: "Expand the visible hierarchy exactly one level while preserving the parent row."
+      - action: wait_for_render
+        target: expanded_visual
+      - action: extract_dom
+        target: expanded_visual
+        ai_hint: "Capture the DOM state after this single hierarchy expansion."
+      - action: capture_screenshot
+        target: expanded_visual
+        value: expand_level_1
+      - action: extract_column_headers
+        target: table_or_matrix
+        ai_hint: "Extract the requested column headers information."
+      - action: extract_row_headers
+        target: table_or_matrix
+        ai_hint: "Extract the requested row headers information."
+      - action: extract_values
+        target: table_or_matrix
+        ai_hint: "Extract the requested values information."
+      - action: extract_visuals
+        target: report_page
+        ai_hint: "Extract the requested visuals information."
+      - action: extract_filters
+        target: report_page
+        ai_hint: "Extract the requested filters information."
+      - action: extract_dom
+        target: current_report_state
+      - action: capture_screenshot
+        target: current_report_state
+        value: final_state
+    expect:
+      - same_layout: true
+      - same_visual_structure: true
+      - same_interaction_controls: true
+    compare_values: true

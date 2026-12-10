@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Power BI Dashboard Validator</title>
+    <link rel="stylesheet" href="/styles.css?v=20">
+  </head>
+  <body>
+    <main class="shell">
+      <header>
+        <h1>Power BI Dashboard Validator</h1>
+        <p class="subtitle">Discover both reports, generate page-by-page scenarios, and compare both dashboards concurrently.</p>
+      </header>
+
+      <section class="panel dashboard-config-panel" aria-labelledby="dashboard-config-title">
+        <div class="section-heading dashboard-config-heading">
+          <h2 id="dashboard-config-title">Dashboard link configuration</h2>
+          <span id="dashboard-config-count" class="dashboard-config-count" aria-live="polite">0 of 10 jobs added</span>
+        </div>
+        <details id="dashboard-config-details" class="requirements-dropdown dashboard-config-dropdown">
+          <summary class="requirements-dropdown-summary">
+            <span>Editable worksheet · Details and report URLs</span>
+            <span class="requirement-filter-chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="dashboard-config-content">
+            <div class="dashboard-config-toolbar">
+              <div class="actions" aria-label="Worksheet actions">
+                <button type="button" class="link-button" id="dashboard-config-add-row">+ Add row</button>
+                <button type="button" class="link-button" id="dashboard-config-catch-links" disabled>Catch links</button>
+                <button type="button" class="link-button" id="dashboard-config-delete-row" disabled>− Delete row</button>
+                <button type="button" class="link-button" id="dashboard-config-clear-all" disabled>Clear all</button>
+              </div>
+              <span class="dashboard-config-toolbar-note">Up to 10 jobs · Ctrl+V pastes Excel ranges</span>
+            </div>
+            <p id="dashboard-config-link-status" class="dashboard-config-link-status" role="status" aria-live="polite">
+              Enter the Snowflake workspace name, or its Tredence-prefixed GCP workspace name, plus the semantic model and source report. A Tredence name is mapped to its base Snowflake name after removing a recognized environment suffix. Choose Catch links, or paste both report URLs into columns D/E; pasted links are not auto-verified.
+            </p>
+            <div class="table-scroll dashboard-config-table-scroll">
+              <table class="dashboard-config-table" aria-label="Power BI dashboard configuration worksheet">
+                <colgroup>
+                  <col class="dashboard-config-number-column">
+                  <col class="dashboard-config-workspace-column">
+                  <col class="dashboard-config-model-column">
+                  <col class="dashboard-config-report-column">
+                  <col class="dashboard-config-snowflake-column">
+                  <col class="dashboard-config-gcp-column">
+                </colgroup>
+                <thead>
+                  <tr class="dashboard-config-letters" aria-hidden="true">
+                    <th></th>
+                    <th>A</th>
+                    <th>B</th>
+                    <th>C</th>
+                    <th>D</th>
+                    <th>E</th>
+                  </tr>
+                  <tr>
+                    <th scope="col">S.No</th>
+                    <th scope="col">Workspace Name</th>
+                    <th scope="col">Semantic Model</th>
+                    <th scope="col">Report Name</th>
+                    <th scope="col">Snowflake</th>
+                    <th scope="col">GCP</th>
+                  </tr>
+                </thead>
+                <tbody id="dashboard-config-rows"></tbody>
+              </table>
+            </div>
+            <div class="dashboard-config-footer">
+              <span id="dashboard-config-edit-status" role="status" aria-live="polite">Editable worksheet</span>
+              <span>Inline editing enabled</span>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <form id="extract-form">
+        <input type="hidden" name="urlA">
+        <input type="hidden" name="urlB">
+        <section class="panel">
+          <div class="section-heading">
+            <h2>Requirement filters</h2>
+            <div class="actions">
+              <button type="button" class="link-button" id="select-all">Check all</button>
+              <button type="button" class="link-button" id="clear-all">Uncheck all</button>
+            </div>
+          </div>
+          <details class="requirements-dropdown">
+            <summary class="requirements-dropdown-summary">
+              <span id="requirement-selection-state">All</span>
+              <span class="requirement-filter-chevron" aria-hidden="true"></span>
+            </summary>
+            <div class="requirements">
+              <label class="requirement-option">
+                <input type="checkbox" name="requirements" value="dom" checked>
+                <span class="requirement-option-copy">
+                  <span class="requirement-option-title">Full DOM feature inventory</span>
+                  <span class="requirement-option-description">Discover report pages and DOM-visible visuals, filters, slicers, and hierarchy controls. Before capture, adjust Power BI zoom to the largest level that hides the report-level vertical scrollbar.</span>
+                </span>
+              </label>
+              <label class="requirement-option">
+                <input type="checkbox" name="requirements" value="drillDown" checked>
+                <span class="requirement-option-copy">
+                  <span class="requirement-option-title">Discover drill-down controls</span>
+                  <span class="requirement-option-description">Find visible drill-down controls. Actions run only when the optional Run drill-down steps phase is selected.</span>
+                </span>
+              </label>
+              <label class="requirement-option">
+                <input type="checkbox" name="requirements" value="drillThrough" checked>
+                <span class="requirement-option-copy">
+                  <span class="requirement-option-title">Discover drill-through controls</span>
+                  <span class="requirement-option-description">Find drill-through controls exposed by the report. This option alone does not navigate to a target page.</span>
+                </span>
+              </label>
+              <label class="requirement-option">
+                <input type="checkbox" name="requirements" value="drillExpand" checked>
+                <span class="requirement-option-copy">
+                  <span class="requirement-option-title">Discover hierarchy expand controls</span>
+                  <span class="requirement-option-description">Find visible hierarchy controls. Expansion runs only when the optional Expand hierarchy levels phase is selected.</span>
+                </span>
+              </label>
+              <label class="requirement-option">
+                <input type="checkbox" name="requirements" value="columnHeaders" checked>
+                <span class="requirement-option-copy">
+                  <span class="requirement-option-title">All table column headers (scroll to end)</span>
+                  <span class="requirement-option-description">Capture headers across horizontal scroll positions and merge overlapping headers; cell values are separate.</span>
+                </span>
+              </label>
+              <label class="requirement-option">
+                <input type="checkbox" name="requirements" value="rowHeaders" checked>
+                <span class="requirement-option-copy">
+                  <span class="requirement-option-title">Row-level headers</span>
+                  <span class="requirement-option-description">Capture semantic row headers and row labels aligned with table or matrix cells. Off-screen rows are not inferred.</span>
+                </span>
+              </label>
+              <label class="requirement-option">
+                <input type="checkbox" name="requirements" value="values" checked>
+                <span class="requirement-option-copy">
+                  <span class="requirement-option-title">Values</span>
+                  <span class="requirement-option-description">Capture visible table or matrix cell text as evidence. Hidden rows and underlying data are not inferred; cell-by-cell comparison is not yet available.</span>
+                </span>
+              </label>
+              <label class="requirement-option">
+                <input type="checkbox" name="requirements" value="visuals" checked>
+                <span class="requirement-option-copy">
+                  <span class="requirement-option-title">Visual types and titles</span>
+                  <span class="requirement-option-description">Identify each visual and its title or label. Classify table/matrix, bar/column/line/area charts, treemap, pie/donut, KPI/card, slicer, and paragraph/text visuals when DOM evidence supports the type; otherwise mark it Unidentified. This does not validate data values.</span>
+                </span>
+              </label>
+              <label class="requirement-option">
+                <input type="checkbox" name="requirements" value="filters" checked>
+                <span class="requirement-option-copy">
+                  <span class="requirement-option-title">Filters and slicers</span>
+                  <span class="requirement-option-description">Identify filter controls and visible selections. Interactive changes are limited to checkbox, dropdown, and radio slicers; chart axis and zoom/range controls are never changed. Exclude the right-side Power BI Filters pane and its Show/hide filter pane control from all discovery, validation, and screenshots.</span>
+                </span>
+              </label>
+              <fieldset class="workflow-phase-options">
+                <legend>Interaction workflow</legend>
+                <label class="mode-option">
+                  <input type="checkbox" name="useMidscene">
+                  <span class="mode-option-copy">
+                    <span class="requirement-option-title">Use Midscene for slicer clearing (slower)</span>
+                    <span class="requirement-option-description">Midscene clears selected slicers before initial capture when credentials are available. Hierarchy and drill controls use target-scoped, verified Playwright actions. If Midscene credentials are missing, slicer clearing retries with available Clear selections controls; drill actions do not require Midscene credentials.</span>
+                  </span>
+                </label>
+                <p id="workflow-phase-state" class="workflow-phase-note" role="status" aria-live="polite"></p>
+                <p class="workflow-phase-note"><strong>Required generated startup step: Clear selected slicers.</strong> This step is always included after rendering settles and before initial discovery/DOM extraction. Midscene performs it when enabled; otherwise Playwright uses available Clear selections controls. It cannot be disabled. After the drill-down pass completes, Drill up returns the target visual to its top level before hierarchy expansion; no report reset or slicer clearing is done between these phases. Filter scenarios change only their target slicers.</p>
+                <label class="requirement-option">
+                  <input type="checkbox" name="workflowPhases" value="hierarchyExpansion">
+                  <span class="requirement-option-copy">
+                    <span class="requirement-option-title">Expand hierarchy levels</span>
+                    <span class="requirement-option-description">When drill-down is selected, after its pass click Drill up once for each drilled level until the target visual returns to the top; compare drill-down column headers only. For expansion alone, use Drill up until the visual is at the top. Then expand one level at a time until the verified terminal level; capture and compare column and hierarchy row headers, plus a screenshot, only for that final level. After that capture, export the target visual with More options &gt; Export data &gt; Data with current layout. If Power BI does not offer that option or the download fails, mark the export Unable to Verify; do not fall back to another format. Power BI may include rows beyond the visible level. No report reset or slicer clearing occurs between drill-down and expansion; startup clearing remains separate.</span>
+                  </span>
+                </label>
+                <label class="requirement-option">
+                  <input type="checkbox" name="workflowPhases" value="drillDown">
+                  <span class="requirement-option-copy">
+                    <span class="requirement-option-title">Run drill-down steps</span>
+                    <span class="requirement-option-description">Reset the visual to its top level, click Go to the next level in the hierarchy until the lowest level, and capture a screenshot plus column- and row-level headers after each confirmed step.</span>
+                  </span>
+                </label>
+                <label class="requirement-option">
+                  <input type="checkbox" name="workflowPhases" value="filterScenarios">
+                  <span class="requirement-option-copy">
+                    <span class="requirement-option-title">Run filter scenarios</span>
+                    <span class="requirement-option-description">
+                      Selecting this phase also captures filter states. The starting dashboard state is captured before test filters are applied. An unavailable hierarchy target does not block filters; an attempted hierarchy action that cannot be verified stops later mutations.<br>
+                      <strong>Automatic selection:</strong> Leave the ordered plan empty to select filters automatically. Let <code>n</code> be the number of eligible slicers with at least one shared, nonblank value on both dashboards. The workflow randomly applies <code>floor(n / 2) + 1</code> distinct slicers cumulatively and captures each verified state. If <code>n = 1</code>, it captures Filter 1 only and skips Filter 2. Available options are refreshed after each verified step.<br>
+                      <strong>Random-value retry behavior:</strong> Base is used to qualify random values. If Base shows a recognized resource error or empty result, the workflow tries another shared value on both dashboards. If Base has usable data but Compare shows an error or no data, it keeps the selection and reports the Compare-side issue.<br>
+                      Use the screenshot option or enter an ordered plan to specify filter selections.
+                    </span>
+                  </span>
+                </label>
+              </fieldset>
+              <fieldset class="filter-screenshot-panel">
+                <legend>Optional: use a reference screenshot</legend>
+                <div id="filter-screenshot-dropzone" class="filter-screenshot-dropzone">
+                  <p>Paste a screenshot with Ctrl+V, or drag and drop a PNG, JPEG, or WebP image here.</p>
+                  <button type="button" class="secondary" id="choose-filter-screenshot">Choose screenshot</button>
+                  <input id="filter-screenshot-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+                </div>
+                <div id="filter-screenshot-preview" class="filter-screenshot-preview" hidden>
+                  <img id="filter-screenshot-preview-image" alt="Preview of the reference filter screenshot">
+                  <div class="filter-screenshot-preview-details">
+                    <p id="filter-screenshot-filename"></p>
+                    <button type="button" class="link-button" id="remove-filter-screenshot">Remove screenshot</button>
+                  </div>
+                </div>
+                <button type="button" class="secondary" id="read-filter-screenshot" disabled>Read filters from screenshot</button>
+                <p id="filter-screenshot-status" class="requirements-note" role="status" aria-live="polite"></p>
+                <div id="screenshot-filter-results" class="screenshot-filter-results" hidden>
+                  <p id="screenshot-filter-summary"></p>
+                  <ol id="screenshot-filter-list"></ol>
+                  <button type="button" class="secondary" id="use-screenshot-filter-plan" disabled>Use these filters</button>
+                </div>
+                <p class="requirements-note">The image is sent to Vertex AI only after you select “Read filters from screenshot”; it is not saved by this app. Review extracted selections before using them.</p>
+              </fieldset>
+              <label for="filter-plan">Ordered cumulative filter plan (optional)
+                <textarea id="filter-plan" name="filterPlan" rows="4" maxlength="4000" placeholder="Slicer name = selected value&#10;One selection per line; order controls cumulative steps"></textarea>
+              </label>
+              <p class="requirements-note">Leave empty for the random cumulative plan. To customize it, paste a reference screenshot, read and review its selections, then use them here; you can also edit the plan directly. Each line is applied cumulatively and captured on both dashboards. All and blank selections are not added to a custom plan.</p>
+              <label class="custom-requirement-option">
+                <input id="custom-requirement-enabled" type="checkbox" name="customRequirementEnabled">
+                <span class="requirement-option-copy">
+                  <span class="requirement-option-title">Other</span>
+                  <span class="requirement-option-description">Add an extra instruction.</span>
+                </span>
+              </label>
+            </div>
+            <div id="custom-requirement-panel" class="custom-requirement-panel" hidden>
+              <label for="other-requirement">Add a custom requirement
+                <textarea id="other-requirement" name="other" rows="3" maxlength="4000" placeholder="Describe the additional requirement"></textarea>
+              </label>
+            </div>
+          </details>
+          <label class="mode-option"><input type="checkbox" name="captureScreenshots" checked> Capture screenshots for every dashboard page</label>
+          <p class="requirements-note">Screenshots and interactions wait for report visuals to finish rendering; unresolved loading prevents capture or action. Evidence may increase run time.</p>
+          <details class="workflow-guide">
+            <summary>Preview the complete interaction workflow</summary>
+            <p class="workflow-guide-note">Enable the interaction workflow to record starting and final states without duplicate screenshots. The initial discovery screenshot remains. Select optional phases to add interactions; hierarchy resets affect only the visual, not the whole report.</p>
+            <ol class="workflow-guide-steps">
+              <li>
+                <strong>Discover before scenario generation</strong>
+                <span>Extract DOM features to identify report pages, visuals, hierarchy controls, filters, slicers, and their available options. Exclude the right-side Filters pane and Show/hide filter pane control.</span>
+              </li>
+              <li>
+                <strong>Record the starting interaction state</strong>
+                <span>After any required report reset and before initial capture, use Midscene to clear each slicer with an active selection when enabled; otherwise use available Playwright Clear selections controls. Wait for rendering to finish after each clear, then record the starting state without a duplicate workflow screenshot.</span>
+              </li>
+              <li>
+                <strong>Run drill-down steps</strong>
+                <span>After a confirmed report reset, reset the visual to its top level with Drill up. For drill-down, save a screenshot and extract column- and row-level headers after each confirmed level.</span>
+              </li>
+              <li>
+                <strong>Expand hierarchies</strong>
+                <span>After the drill-down pass (if selected), click Drill up until the visual is at the top. For expansion alone, use Drill up to return to the top. Then click Expand all down one level in the hierarchy repeatedly until the verified terminal level. Capture column- and row-level headers and save a screenshot only for that final confirmed level. Startup slicer clearing is separate.</span>
+              </li>
+              <li>
+                <strong>Capture available cumulative filter scenarios</strong>
+                <span>Scroll eligible checkbox, dropdown, or radio slicer options down and back up, waiting for delayed options to settle. Let n be the number of distinct eligible slicers with a shared nonblank value on both dashboards; randomly apply floor(n / 2) + 1 distinct filters, choosing from each step's current live options. Base qualifies each random value: if Base has a detected resource error, no-data message, or table with headers but no visible rows, both dashboards try another untried shared value while preserving earlier selections. If Base is usable but Compare has an error or no data, keep the value, capture both states, and report the Compare-side difference rather than retrying. Explicit plans are never substituted. Capture each verified cumulative step and stop safely if a later selection is unavailable or cannot be verified. Never select "(Blank)".</span>
+              </li>
+              <li>
+                <strong>Record final interaction evidence</strong>
+                <span>Save scenario IDs, selected values, actions, and statuses; screenshot paths are included only for captured interaction steps. Clear only slicers with their own clear-selection control; failed or unsupported steps are not marked successful.</span>
+              </li>
+            </ol>
+          </details>
+        </section>
+
+        <div class="form-actions">
+          <button class="primary" type="button" id="run-live-comparison">Start</button>
+        </div>
+        <p id="status" role="status"></p>
+      </form>
+
+      <section id="run-progress" class="run-progress" aria-live="polite" hidden>
+        <div class="run-progress-heading">
+          <div class="run-progress-current">
+            <strong id="run-progress-title"></strong>
+            <progress id="run-progress-bar" max="100" aria-label="Current run step"></progress>
+          </div>
+          <span id="run-elapsed" class="elapsed-timer" role="timer" aria-live="off">Elapsed 00:00</span>
+        </div>
+        <ol id="run-progress-steps" class="progress-steps"></ol>
+      </section>
+
+      <section id="generated-scenario" class="results" hidden>
+        <div class="section-heading">
+          <h2>Vertex AI scenario YAML</h2>
+          <button type="button" class="link-button" id="download-scenario-yaml">Download YAML</button>
+        </div>
+        <p id="scenario-generation-meta"></p>
+        <pre id="scenario-yaml"></pre>
+      </section>
+
+      <section id="comparison-results" class="results" hidden>
+        <div class="section-heading">
+          <h2>DOM comparison</h2>
+          <div class="artifact-links">
+            <a id="download-comparison-json" class="link-button" download>Download comparison JSON</a>
+            <a id="download-comparison-excel" class="link-button" download>Download detailed Excel report</a>
+            <a id="download-comparison-docx" class="link-button" download>Download DOCX report</a>
+            <a id="download-hierarchy-data-exports" class="link-button" download hidden>Download hierarchy data exports (ZIP)</a>
+          </div>
+        </div>
+        <p id="comparison-summary"></p>
+        <p class="requirements-note">This comparison reports captured DOM feature counts. Matching counts do not confirm visual appearance or data correctness; failed or empty captures are marked Unable to Verify.</p>
+        <div class="table-scroll">
+          <table class="comparison-table">
+            <thead>
+              <tr><th>Page</th><th>Feature</th><th>Baseline count</th><th>Compare count</th><th>Result</th></tr>
+            </thead>
+            <tbody id="comparison-rows"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="/app.js?v=21"></script>
+  </body>
+</html>

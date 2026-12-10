@@ -1,0 +1,125 @@
+{
+  "version": "1.0",
+  "limits": {
+    "maxSteps": 32,
+    "repairAttempts": 1,
+    "renderRetries": 1
+  },
+  "scenarioDiscoveryRequirements": ["dom", "visuals"],
+  "fullScenarioWorkflowBaseRequirements": ["filters"],
+  "defaultWorkflowPhases": ["drillDown", "hierarchyExpansion", "filterScenarios"],
+  "workflowPhaseRequirements": {
+    "hierarchyExpansion": ["drillExpand", "columnHeaders", "rowHeaders"],
+    "drillDown": ["drillDown", "columnHeaders"],
+    "filterScenarios": ["filters", "filterOptions"]
+  },
+  "discoveryPrefix": [
+    "open_dashboard",
+    "wait_for_render",
+    "clear_slicer_selections",
+    "initial_discovery",
+    "extract_dom"
+  ],
+  "requirementActions": {
+    "allReportFeatures": ["extract_all_report_features"],
+    "drillDown": ["find_drillable_visual", "drill_down"],
+    "drillThrough": ["extract_drill_through"],
+    "drillExpand": ["expand_hierarchy"],
+    "columnHeaders": ["extract_column_headers"],
+    "rowHeaders": ["extract_row_headers"],
+    "values": ["extract_values"],
+    "visuals": ["extract_visuals"],
+    "filters": ["extract_filters"],
+    "filterOptions": ["extract_filter_options"],
+    "dom": ["extract_dom"]
+  },
+  "targetsByAction": {
+    "open_dashboard": ["report_url"],
+    "wait_for_render": ["report_page", "drilled_visual", "expanded_visual", "current_report_state"],
+    "clear_slicer_selections": ["all_slicers"],
+    "initial_discovery": ["report_page"],
+    "extract_dom": ["report_page", "drilled_visual", "expanded_visual", "current_report_state"],
+    "extract_all_report_features": ["report_page", "all_visible_visuals"],
+    "extract_visuals": ["report_page", "all_visible_visuals"],
+    "extract_filters": ["report_page", "all_filters"],
+    "extract_filter_options": ["report_page", "all_filters"],
+    "extract_column_headers": ["table_or_matrix", "drilled_visual", "expanded_visual"],
+    "extract_row_headers": ["table_or_matrix", "drilled_visual", "expanded_visual"],
+    "extract_values": ["table_or_matrix"],
+    "find_drillable_visual": ["visual_container"],
+    "extract_drill_through": ["visual_container"],
+    "drill_down": ["visual_container", "data_point_or_hierarchy"],
+    "drill_up": ["visual_container", "data_point_or_hierarchy", "drilled_visual"],
+    "expand_hierarchy": ["visual_container", "data_point_or_hierarchy"],
+    "scroll_report_page": ["report_page"],
+    "execute_qa_workflow": ["report_page", "current_report_page"],
+    "capture_screenshot": ["report_page", "visual_container", "drilled_visual", "expanded_visual", "current_report_state"]
+  },
+  "targetIdentityRequiredByAction": {
+    "find_drillable_visual": ["visual_container"],
+    "extract_drill_through": ["visual_container"],
+    "drill_down": ["visual_container", "data_point_or_hierarchy"],
+    "drill_up": ["visual_container", "data_point_or_hierarchy", "drilled_visual"],
+    "expand_hierarchy": ["visual_container", "data_point_or_hierarchy"],
+    "extract_column_headers": ["table_or_matrix", "drilled_visual", "expanded_visual"],
+    "extract_row_headers": ["table_or_matrix", "drilled_visual", "expanded_visual"],
+    "extract_values": ["table_or_matrix"]
+  },
+  "requiredEvidenceByAction": {
+    "open_dashboard": ["page_url"],
+    "wait_for_render": ["render_ready"],
+    "clear_slicer_selections": ["slicer_clear", "render_ready"],
+    "initial_discovery": ["dom_snapshot"],
+    "extract_dom": ["dom_snapshot"],
+    "extract_all_report_features": ["visuals", "filters", "columnHeaders", "rowHeaders", "values", "drillDown", "drillThrough", "drillExpand"],
+    "extract_visuals": ["visuals"],
+    "extract_filters": ["filters"],
+    "extract_filter_options": ["filter_options"],
+    "extract_column_headers": ["columnHeaders"],
+    "extract_row_headers": ["rowHeaders"],
+    "extract_values": ["values"],
+    "find_drillable_visual": ["drillDown"],
+    "extract_drill_through": ["drillThrough"],
+    "drill_down": ["visual_state_changed"],
+    "drill_up": ["visual_state_changed"],
+    "expand_hierarchy": ["visual_state_changed"],
+    "scroll_report_page": ["scroll_snapshots"],
+    "execute_qa_workflow": ["workflow_completed"],
+    "capture_screenshot": ["screenshot"]
+  },
+  "nonEmptyEvidenceByAction": {
+    "extract_column_headers": ["columnHeaders"]
+  },
+  "workflowActionsByPhase": {
+    "always": ["capture_state"],
+    "drillDown": ["reset_hierarchy", "drill_down", "capture_hierarchy_state"],
+    "hierarchyExpansion": ["reset_hierarchy", "expand_hierarchy", "capture_hierarchy_state", "export_hierarchy_data"],
+    "filterScenarios": ["read_filter_options", "clear_slicer_selection", "select_filter_value", "verify_filter_selection", "capture_filter_state"]
+  },
+  "workflowActionEvidence": {
+    "capture_state": ["dom_snapshot"],
+    "reset_hierarchy": ["visual_state_verified"],
+    "drill_down": ["visual_state_verified", "render_ready"],
+    "expand_hierarchy": ["visual_state_verified", "render_ready"],
+    "capture_hierarchy_state": ["dom_snapshot", "columnHeaders", "rowHeaders"],
+    "export_hierarchy_data": ["export_status", "requested_format", "final_level", "file_path"],
+    "read_filter_options": ["filter_options"],
+    "clear_slicer_selection": ["slicer_state"],
+    "select_filter_value": ["selected_filter_value", "render_ready"],
+    "verify_filter_selection": ["filter_selection_observed", "other_filters_unchanged", "render_ready"],
+    "capture_filter_state": ["dom_snapshot", "screenshot"]
+  },
+  "workflowTargetsByAction": {
+    "capture_state": ["report_page", "current_report_state"],
+    "reset_hierarchy": ["visual_container", "drilled_visual", "expanded_visual"],
+    "drill_down": ["visual_container", "data_point_or_hierarchy"],
+    "expand_hierarchy": ["visual_container", "data_point_or_hierarchy"],
+    "capture_hierarchy_state": ["visual_container", "drilled_visual", "expanded_visual"],
+    "export_hierarchy_data": ["visual_container"],
+    "read_filter_options": ["all_filters"],
+    "clear_slicer_selection": ["filter"],
+    "select_filter_value": ["filter_option"],
+    "verify_filter_selection": ["filter"],
+    "capture_filter_state": ["report_page", "filter"]
+  }
+}
