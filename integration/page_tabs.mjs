@@ -1,3 +1,7 @@
+import { createLogger } from "./logger.mjs";
+
+const log = createLogger("page-tabs");
+
 export function cleanReportPageName(value) {
   return String(value || "")
     .replace(/\s+/g, " ")
@@ -7,6 +11,9 @@ export function cleanReportPageName(value) {
 }
 
 export function withReportPageFallback(tabs) {
+  if (!tabs.length) {
+    log.warn("No report page tabs found; using default Report page");
+  }
   return tabs.length
     ? tabs
     : [{ index: 0, sourceIndex: -1, name: "Report", selector: null }];
@@ -14,6 +21,7 @@ export function withReportPageFallback(tabs) {
 
 export function resolveScenarioPlanForPage(pageName, scenarioPlans, scenarioSteps) {
   if (!Array.isArray(scenarioPlans)) {
+    log.info("Scenario plans not requested; using default steps", { page: pageName });
     return { steps: scenarioSteps, status: "not_requested" };
   }
   const normalizePageName = (value) =>
@@ -21,6 +29,10 @@ export function resolveScenarioPlanForPage(pageName, scenarioPlans, scenarioStep
   const pagePlan = scenarioPlans.find(
     (plan) => normalizePageName(plan?.page) === normalizePageName(pageName),
   );
+  log.info("Resolved scenario plan for report page", {
+    page: pageName,
+    status: pagePlan ? "matched" : "missing",
+  });
   return pagePlan
     ? { steps: pagePlan.steps, status: "matched" }
     : { steps: [], status: "missing" };
@@ -40,5 +52,6 @@ export async function openPagesPaneIfNeeded(page, waitForVisibleTabs) {
 
   await toggle.click({ timeout: 5_000 });
   await waitForVisibleTabs();
+  log.info("Opened Power BI Pages pane", { toggle: toggleLabel });
   return true;
 }

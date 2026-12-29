@@ -1,6 +1,29 @@
 import process from "node:process";
 import { chromium } from "playwright";
 import { PlaywrightAgent } from "@midscene/web";
+import { createLogger } from "./logger.mjs";
+
+const log = createLogger("midscene-cli");
+
+// stdout is reserved for the final JSON result, so route INFO diagnostics to stderr.
+function logDiagnostic(...args) {
+  const stdoutLog = console.log;
+  console.log = console.error;
+  try {
+    log.info(...args);
+  } finally {
+    console.log = stdoutLog;
+  }
+}
+
+function sanitizedPageLocation(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    return `${url.hostname}${url.pathname}`;
+  } catch {
+    return "unknown page";
+  }
+}
 
 function usage() {
   console.error(
@@ -34,7 +57,7 @@ function parseArgs(argv) {
     } else if (argument === "--task") {
       options.task = rest[++index];
     } else {
-      console.error(`Unknown argument: ${argument}`);
+      log.warn("Unknown CLI argument", { argument });
       usage();
       return null;
     }
@@ -47,6 +70,11 @@ async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (!options) return;
 
+  logDiagnostic("Starting Midscene Power BI run", {
+    location: sanitizedPageLocation(options.url),
+    headed: options.headed,
+    hasStorageState: Boolean(options.storageState),
+  });
   const browser = await chromium.launch({ headless: !options.headed });
   const contextOptions = options.storageState
     ? { storageState: options.storageState }
@@ -57,13 +85,21 @@ async function main() {
   try {
     await page.goto(options.url, { waitUntil: "domcontentloaded" });
     await page.waitForLoadState("networkidle", { timeout: 120_000 }).catch(() => {});
+    logDiagnostic("Power BI page loaded", {
+      location: sanitizedPageLocation(page.url()),
+    });
 
     const agent = new PlaywrightAgent(page);
     const result = await agent.ai(options.task);
+    logDiagnostic("Midscene task completed", { resultType: typeof result });
     console.log(JSON.stringify({ url: options.url, task: options.task, result }, null, 2));
+  } catch (error) {
+    log.error("Midscene Power BI run failed", error);
+    throw error;
   } finally {
     await context.close();
     await browser.close();
+    logDiagnostic("Closed browser context");
   }
 }
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -24,6 +25,8 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+
+logger = logging.getLogger(__name__)
 
 SCENARIO_CONTRACT = json.loads(
     Path(__file__).with_name("scenario_contract.json").read_text(encoding="utf-8")
@@ -53,11 +56,17 @@ async def _generate_with_bounded_repair(
             return await generate_candidate(feedback), attempts
         except ScenarioPlanValidationError as error:
             if attempt >= repair_limit:
+                logger.error(
+                    "Scenario plan remained invalid after %s repair attempt(s): %s",
+                    attempts,
+                    error,
+                )
                 raise ScenarioGenerationError(
                     f"Scenario plan remained invalid after {attempts} bounded "
                     f"repair attempt(s): {error}"
                 ) from error
             attempts += 1
+            logger.warning("Scenario plan validation failed on attempt %s; repairing: %s", attempt + 1, error)
             feedback = str(error)
     raise ScenarioGenerationError("Scenario plan repair exhausted without a valid plan.")
 
@@ -744,6 +753,7 @@ def _vertex_settings() -> tuple[str, str, str]:
     os.environ["GOOGLE_GENAI_USE_VERTEXAI"] = "TRUE"
     os.environ["GOOGLE_CLOUD_PROJECT"] = project
     os.environ["GOOGLE_CLOUD_LOCATION"] = location
+    logger.debug("Vertex AI settings resolved: model=%s project=%s location=%s", model, project, location)
     return model, project, location
 
 
@@ -1206,6 +1216,7 @@ async def extract_filter_plan_from_image(
         raise FilterPlanImageError("The screenshot is empty.")
 
     model, _, _ = _vertex_settings()
+    logger.info("Starting Vertex AI screenshot filter extraction: model=%s mimeType=%s bytes=%s", model, mime_type, len(image_bytes))
     agent = LlmAgent(
         name="powerbi_filter_screenshot_reader",
         model=model,
@@ -1265,14 +1276,18 @@ async def extract_filter_plan_from_image(
 
     try:
         timeout = float(os.environ.get("VERTEX_SCENARIO_TIMEOUT_SECONDS", "90"))
-        return await asyncio.wait_for(run_agent(), timeout=timeout)
+        result = await asyncio.wait_for(run_agent(), timeout=timeout)
+        logger.info("Vertex AI screenshot filter extraction succeeded: filters=%s", len(result.get("filters", [])))
+        return result
     except (FilterPlanImageError, ScenarioGenerationError):
         raise
     except TimeoutError as error:
+        logger.error("Vertex AI screenshot filter extraction timed out after %ss", timeout)
         raise ScenarioGenerationError(
             "Vertex AI screenshot filter extraction timed out."
         ) from error
     except Exception as error:
+        logger.exception("Vertex AI screenshot filter extraction failed (%s)", type(error).__name__)
         raise ScenarioGenerationError(
             f"Vertex AI screenshot filter extraction failed ({type(error).__name__}). "
             "Check Vertex AI API access, quota, project, and region settings."
@@ -1694,17 +1709,30 @@ async def generate_scenario_yaml(
 
     repair_limit = SCENARIO_CONTRACT["limits"]["repairAttempts"]
     generation_timeout = float(os.environ.get("VERTEX_SCENARIO_TIMEOUT_SECONDS", "90"))
+    logger.info(
+        "Starting Vertex AI scenario generation: requirements=%s pages=%s repairLimit=%s",
+        selected_requirements,
+        len(inventory),
+        repair_limit,
+    )
 
     try:
         plan, repair_attempts = await asyncio.wait_for(
             _generate_with_bounded_repair(run_agent, repair_limit),
             timeout=generation_timeout * (repair_limit + 1),
         )
+        logger.info(
+            "Vertex AI scenario generation succeeded: scenarios=%s repairAttempts=%s",
+            len(plan.scenarios),
+            repair_attempts,
+        )
     except TimeoutError as error:
+        logger.error("Vertex AI scenario generation timed out")
         raise ScenarioGenerationError("Vertex AI scenario generation timed out.") from error
     except ScenarioGenerationError:
         raise
     except Exception as error:
+        logger.exception("Vertex AI scenario generation failed (%s)", type(error).__name__)
         raise ScenarioGenerationError(
             f"Vertex AI scenario generation failed ({type(error).__name__}). "
             "Check Vertex AI API access, quota, project, and region settings."

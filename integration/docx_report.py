@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import date
 from pathlib import Path
+import logging
 import re
 from typing import Any
 
@@ -17,6 +18,7 @@ from docx.text.paragraph import Paragraph
 from openpyxl import load_workbook
 
 
+logger = logging.getLogger(__name__)
 DOCX_REPORT_FILENAME = "dashboard_comparison_report.docx"
 VISUAL_PASS_EXPECTED_RESULT = (
     "The visual should render and function correctly with consistent titles, "
@@ -33,6 +35,7 @@ def _sheet_rows(workbook_path: Path, sheet_name: str) -> list[tuple[Any, ...]]:
     workbook = load_workbook(workbook_path, read_only=True, data_only=True)
     try:
         if sheet_name not in workbook.sheetnames:
+            logger.error("Excel report %s is missing worksheet %r", workbook_path, sheet_name)
             raise ValueError(f"The Excel report is missing the {sheet_name!r} worksheet.")
         return list(workbook[sheet_name].iter_rows(min_row=2, values_only=True))
     finally:
@@ -883,7 +886,9 @@ def generate_docx_report(
     workbook_path: Path,
     output_path: Path,
 ) -> None:
+    logger.info("Generating DOCX report: workbook=%s output=%s", workbook_path, output_path)
     if not DOCX_TEMPLATE_PATH.is_file():
+        logger.error("DOCX report template not found: %s", DOCX_TEMPLATE_PATH)
         raise FileNotFoundError(f"DOCX report template not found: {DOCX_TEMPLATE_PATH}")
     workbook_path = Path(workbook_path)
     output_path = Path(output_path)
@@ -894,6 +899,7 @@ def generate_docx_report(
     initial, changes = _filter_state_data(filter_rows)
     document = Document(DOCX_TEMPLATE_PATH)
     if len(document.tables) < 4:
+        logger.error("DOCX template %s is missing required report tables", DOCX_TEMPLATE_PATH)
         raise ValueError("The bundled DOCX template is missing required report tables.")
 
     comparison = result.get("comparison")
@@ -964,6 +970,7 @@ def generate_docx_report(
         if paragraph.text.strip().startswith("3.1 Page-by-Page Screenshots")
     ]
     if len(screenshot_headings) != 1:
+        logger.error("DOCX template must contain one page-by-page screenshot section")
         raise ValueError("The bundled DOCX template must contain one page-by-page screenshot section.")
     _add_screenshot_section(
         document,
@@ -974,3 +981,4 @@ def generate_docx_report(
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     document.save(output_path)
+    logger.info("DOCX report saved: %s status=%s screenshots=%s", output_path, status, len(screenshot_pages))

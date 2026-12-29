@@ -1,5 +1,8 @@
 import { SecretManagerServiceClient } from "@google-cloud/secret-manager";
 import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
+import { createLogger } from "./logger.mjs";
+
+const log = createLogger("auth-secret");
 
 const MAX_SECRET_PAYLOAD_BYTES = 64 * 1024;
 const BROTLI_PAYLOAD_HEADER = Buffer.from("PBI_AUTH_STATE_BROTLI\n", "ascii");
@@ -10,6 +13,7 @@ export function normalizeAuthSecretName(value) {
   const secretName = typeof value === "string" ? value.trim() : "";
   if (!secretName) return null;
   if (!SECRET_RESOURCE_NAME_PATTERN.test(secretName)) {
+    log.error("Invalid Power BI auth secret resource name");
     throw new Error(
       "PBI_AUTH_SECRET_NAME must be a full Secret Manager resource name, such as projects/<project-id>/secrets/<secret-id>.",
     );
@@ -37,23 +41,38 @@ function serializeStorageState(value) {
     JSON.stringify(validateStorageState(value)),
     "utf8",
   );
-  if (serialized.byteLength <= MAX_SECRET_PAYLOAD_BYTES) return serialized;
+  if (serialized.byteLength <= MAX_SECRET_PAYLOAD_BYTES) {
+    log.info("Serialized Power BI auth state", { bytes: serialized.byteLength, compressed: false });
+    return serialized;
+  }
 
   const compressed = Buffer.concat([
     BROTLI_PAYLOAD_HEADER,
     brotliCompressSync(serialized),
   ]);
   if (compressed.byteLength > MAX_SECRET_PAYLOAD_BYTES) {
+    log.error("Power BI auth state exceeds secret payload limit after compression", {
+      bytes: compressed.byteLength,
+      limitBytes: MAX_SECRET_PAYLOAD_BYTES,
+    });
     throw new Error(
       "Power BI auth state exceeds Google Secret Manager's 64 KiB secret payload limit, even after Brotli compression.",
     );
   }
+  log.info("Compressed Power BI auth state with Brotli", {
+    uncompressedBytes: serialized.byteLength,
+    compressedBytes: compressed.byteLength,
+  });
   return compressed;
 }
 
 function parseStorageState(data) {
   const payload = Buffer.isBuffer(data) ? data : Buffer.from(data);
   if (payload.byteLength > MAX_SECRET_PAYLOAD_BYTES) {
+    log.error("Power BI auth secret payload exceeds size limit", {
+      bytes: payload.byteLength,
+      limitBytes: MAX_SECRET_PAYLOAD_BYTES,
+    });
     throw new Error(
       "Power BI auth state exceeds Google Secret Manager's 64 KiB secret payload limit.",
     );
@@ -65,7 +84,12 @@ function parseStorageState(data) {
       serialized = brotliDecompressSync(
         payload.subarray(BROTLI_PAYLOAD_HEADER.byteLength),
       );
+      log.info("Decompressed Brotli-encoded Power BI auth state", {
+        compressedBytes: payload.byteLength,
+        bytes: serialized.byteLength,
+      });
     } catch {
+      log.error("Power BI auth secret contains invalid Brotli-compressed state");
       throw new Error(
         "The configured Power BI auth secret contains invalid Brotli-compressed state.",
       );
@@ -76,9 +100,14 @@ function parseStorageState(data) {
   try {
     state = JSON.parse(serialized.toString("utf8"));
   } catch {
+    log.error("Power BI auth secret does not contain valid JSON");
     throw new Error("The configured Power BI auth secret does not contain valid JSON.");
   }
   validateStorageState(state);
+  log.info("Parsed Power BI auth state", {
+    cookies: state.cookies.length,
+    origins: state.origins.length,
+  });
   return state;
 }
 
@@ -98,32 +127,49 @@ export function createAuthStateSecretStore(secretName, client) {
     return secretManagerClient;
   };
 
+  log.info("Created Power BI auth secret store", { resource: resourceName });
+
   return {
     async load() {
+      log.info("Loading Power BI auth state from Secret Manager", { resource: resourceName });
       const [version] = await getClient().accessSecretVersion({
         name: `${resourceName}/versions/latest`,
       });
       if (version?.payload?.data === undefined || version.payload.data === null) {
+        log.error("Power BI auth secret version has no payload", { resource: resourceName });
         throw new Error("The configured Power BI auth secret version has no payload.");
       }
 
       const state = parseStorageState(version.payload.data);
       lastPayload = serializeStorageState(state);
+      log.info("Loaded Power BI auth state", {
+        cookies: state.cookies.length,
+        origins: state.origins.length,
+      });
       return state;
     },
 
     async save(state) {
       const payload = serializeStorageState(state);
       const write = writeQueue.then(async () => {
-        if (lastPayload && payload.equals(lastPayload)) return false;
+        if (lastPayload && payload.equals(lastPayload)) {
+          log.info("Power BI auth state unchanged; skipping secret version write");
+          return false;
+        }
         await getClient().addSecretVersion({
           parent: resourceName,
           payload: { data: payload },
         });
         lastPayload = payload;
+        log.info("Saved Power BI auth state to Secret Manager", {
+          bytes: payload.byteLength,
+        });
         return true;
       });
-      writeQueue = write.catch(() => undefined);
+      writeQueue = write.catch((error) => {
+        log.error("Failed to save Power BI auth state", error);
+        return undefined;
+      });
       return write;
     },
   };
@@ -147,12 +193,21 @@ export function createAuthStateRecorder(store) {
         latestCaptureId = captureId;
         latestState = state;
       }
+      log.info("Captured Power BI browser auth state", {
+        captureId,
+        cookies: state.cookies.length,
+        origins: state.origins.length,
+      });
     },
 
     async persist() {
       if (latestCaptureId === 0) {
+        log.error("No Power BI browser auth state was captured for this run");
         throw new Error("No Power BI browser auth state was captured for this run.");
       }
+      log.info("Persisting latest captured Power BI auth state", {
+        captureId: latestCaptureId,
+      });
       return store.save(latestState);
     },
   };

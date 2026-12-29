@@ -5,21 +5,28 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextvars
 import html
 import json
 import logging
 import os
 import re
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
@@ -37,11 +44,14 @@ from scenario_llm import (
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT.parent / ".env")
-logger = logging.getLogger("powerbi-extractor")
+LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
 NODE_PORT = int(os.environ.get("PBI_NODE_PORT", "8091"))
 NODE_URL = f"http://127.0.0.1:{NODE_PORT}"
 NODE_START_TIMEOUT_SECONDS = int(os.environ.get("PBI_NODE_START_TIMEOUT_SECONDS", "120"))
 NODE_PROCESS: subprocess.Popen[str] | None = None
+_NODE_LOG_TAIL: deque[str] = deque(maxlen=50)
+_NODE_LOG_THREAD: threading.Thread | None = None
+_REQUEST_ID: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
 scenario_setting = Path(
     os.environ.get("SCENARIO_GENERATION_FILE", "integration/scenario_generation.yml")
 )
@@ -53,10 +63,92 @@ SCENARIO_PATH = (
 EXTRACTION_TIMEOUT_SECONDS = int(
     os.environ.get("PBI_EXTRACTION_TIMEOUT_SECONDS", "1800")
 )
-MAX_FILTER_SCREENSHOT_BYTES = 4 * 1024 * 1024
+MAX_FILTER_SCREENSHOT_BYTES = int(
+    os.environ.get("PBI_FILTER_SCREENSHOT_MAX_BYTES", str(4 * 1024 * 1024))
+)
 MAX_FILTER_SCREENSHOT_BASE64_CHARS = 4 * (
     (MAX_FILTER_SCREENSHOT_BYTES + 2) // 3
 )
+
+
+class _RequestContextFilter(logging.Filter):
+    """Adds the current request ID to every structured log record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = _REQUEST_ID.get()
+        return True
+
+
+def _configure_logging() -> logging.Logger:
+    """Configures one structured StreamHandler for all application module loggers."""
+    level = getattr(logging, LOG_LEVEL, logging.INFO)
+    formatter = logging.Formatter(
+        "%(asctime)s [%(levelname)s] [request_id=%(request_id)s] %(name)s: %(message)s"
+    )
+    handler = logging.StreamHandler()
+    handler.setFormatter(formatter)
+    handler.addFilter(_RequestContextFilter())
+
+    handler._powerbi_structured = True  # type: ignore[attr-defined]
+    for name in (__name__, "scenario_llm", "report", "docx_report"):
+        module_logger = logging.getLogger(name)
+        if not any(getattr(existing, "_powerbi_structured", False) for existing in module_logger.handlers):
+            module_logger.addHandler(handler)
+        module_logger.setLevel(level)
+    return logging.getLogger(__name__)
+
+
+logger = _configure_logging()
+worker_logger = logger.getChild("worker")
+
+
+_SENSITIVE_TEXT_PATTERNS = (
+    (re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?bearer\s+)[^\s\"',}]+"), r"\1[redacted]"),
+    (
+        re.compile(
+            r"(?i)((?:api[_-]?key|access[_-]?token|token|password|secret|cookie)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+"
+        ),
+        r"\1[redacted]",
+    ),
+    (re.compile(r"(https?://[^\s\"'<>()]+)\?[^\s\"'<>()]*"), r"\1?[redacted]"),
+    (re.compile(r"[A-Za-z0-9+/]{48,}={0,2}"), "[redacted]"),
+)
+
+
+def _sanitize_log_text(text: str) -> str:
+    """Removes tokens, cookies, base64 payloads, and URL query strings from logs."""
+    sanitized = text
+    for pattern, replacement in _SENSITIVE_TEXT_PATTERNS:
+        sanitized = pattern.sub(replacement, sanitized)
+    return sanitized[:2000]
+
+
+def _safe_url(value: Any) -> str:
+    """Returns scheme://host/path only, never query params or credentials."""
+    try:
+        parsed = urlparse(str(value))
+        if not parsed.scheme or not parsed.hostname:
+            return "[invalid-url]"
+        return f"{parsed.scheme}://{parsed.hostname}{parsed.path}"[:300]
+    except (TypeError, ValueError):
+        return "[invalid-url]"
+
+
+def _drain_node_output() -> None:
+    """Continuously drains the Node worker's merged stdout/stderr to avoid pipe deadlocks."""
+    process = NODE_PROCESS
+    stream = process.stdout if process is not None else None
+    if stream is None:
+        return
+    try:
+        for raw_line in stream:
+            line = _sanitize_log_text(raw_line.strip())
+            if not line:
+                continue
+            _NODE_LOG_TAIL.append(line)
+            worker_logger.info("%s", line)
+    except (OSError, ValueError):
+        pass
 
 Requirement = Literal[
     "allReportFeatures",
@@ -323,7 +415,7 @@ class ScenarioGenerationRequest(BaseModel):
 
 
 def _start_node_worker() -> None:
-    global NODE_PROCESS
+    global NODE_PROCESS, _NODE_LOG_THREAD
     environment = os.environ.copy()
     environment["PBI_UI_HOST"] = "127.0.0.1"
     environment["PBI_UI_PORT"] = str(NODE_PORT)
@@ -333,15 +425,19 @@ def _start_node_worker() -> None:
         existing = next((candidate for candidate in candidates if candidate.exists()), None)
         if existing is not None:
             environment["POWERBI_STORAGE_STATE"] = str(existing.resolve())
+    logger.info("Starting Node Playwright worker on http://127.0.0.1:%s", NODE_PORT)
     NODE_PROCESS = subprocess.Popen(
         ["node", "server.mjs"],
         cwd=ROOT,
         env=environment,
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
     )
+    _NODE_LOG_TAIL.clear()
+    _NODE_LOG_THREAD = threading.Thread(target=_drain_node_output, name="node-worker-log", daemon=True)
+    _NODE_LOG_THREAD.start()
 
 
 def _node_is_ready() -> bool:
@@ -356,28 +452,38 @@ async def _wait_for_node_worker() -> None:
     deadline = time.monotonic() + NODE_START_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         if NODE_PROCESS is not None and NODE_PROCESS.poll() is not None:
-            detail = "The Playwright worker exited before becoming ready."
-            if NODE_PROCESS.stderr is not None:
-                error = NODE_PROCESS.stderr.read().strip()
-                if error:
-                    detail = f"{detail} {error[-1000:]}"
+            detail = (
+                f"The Playwright worker exited with code {NODE_PROCESS.returncode} "
+                "before becoming ready."
+            )
+            tail = " | ".join(_NODE_LOG_TAIL)[-1000:]
+            if tail:
+                detail = f"{detail} Worker output: {tail}"
+            logger.error("%s", detail)
             raise RuntimeError(detail)
         if _node_is_ready():
+            logger.info("Node Playwright worker is ready on %s", NODE_URL)
             return
         await asyncio.sleep(0.25)
-    raise RuntimeError("The Playwright worker did not become ready in 30 seconds.")
+    raise RuntimeError(
+        f"The Playwright worker did not become ready in {NODE_START_TIMEOUT_SECONDS} seconds."
+    )
 
 
 def _stop_node_worker() -> None:
-    global NODE_PROCESS
+    global NODE_PROCESS, _NODE_LOG_THREAD
     if NODE_PROCESS is None:
         return
+    logger.info("Stopping Node Playwright worker (pid=%s)", NODE_PROCESS.pid)
     NODE_PROCESS.terminate()
     try:
         NODE_PROCESS.wait(timeout=5)
     except subprocess.TimeoutExpired:
         NODE_PROCESS.kill()
         NODE_PROCESS.wait()
+    if _NODE_LOG_THREAD is not None:
+        _NODE_LOG_THREAD.join(timeout=2)
+        _NODE_LOG_THREAD = None
     NODE_PROCESS = None
 
 
@@ -415,6 +521,7 @@ def _forward_extraction(payload: dict[str, Any]) -> dict[str, Any]:
             ),
         ) from error
     except urllib.error.URLError as error:
+        logger.error("Playwright worker is unavailable at %s: %s", NODE_URL, error)
         raise HTTPException(status_code=503, detail="Playwright worker is unavailable.") from error
     except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError) as error:
         logger.error(
@@ -471,6 +578,7 @@ def _forward_report_links(payload: dict[str, Any]) -> dict[str, Any]:
             ),
         ) from error
     except urllib.error.URLError as error:
+        logger.error("Playwright worker is unavailable at %s: %s", NODE_URL, error)
         raise HTTPException(status_code=503, detail="Playwright worker is unavailable.") from error
     except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError) as error:
         logger.error(
@@ -722,6 +830,59 @@ app = FastAPI(
 )
 
 
+@app.middleware("http")
+async def request_logging_middleware(request: Request, call_next):
+    raw_request_id = request.headers.get("x-request-id", "")
+    request_id = re.sub(r"[^A-Za-z0-9_-]", "", raw_request_id)[:64] or uuid.uuid4().hex
+    token = _REQUEST_ID.set(request_id)
+    request_path = _sanitize_log_text(request.url.path)
+    start = time.perf_counter()
+    logger.info("Request started: %s %s", request.method, request_path)
+    try:
+        response = await call_next(request)
+        duration_ms = round((time.perf_counter() - start) * 1000, 1)
+        log = logger.warning if response.status_code >= 400 else logger.info
+        log(
+            "Request finished: %s %s -> %s (%s ms)",
+            request.method,
+            request_path,
+            response.status_code,
+            duration_ms,
+        )
+        return response
+    except Exception:
+        logger.exception(
+            "Unhandled error: %s %s (%s ms)",
+            request.method,
+            request_path,
+            round((time.perf_counter() - start) * 1000, 1),
+        )
+        raise
+    finally:
+        _REQUEST_ID.reset(token)
+
+
+@app.exception_handler(RequestValidationError)
+async def log_request_validation_error(request: Request, exc: RequestValidationError):
+    """Logs the exact rejected fields without logging raw inputs (URLs/base64/secrets)."""
+    safe_errors = [{
+        "loc": error.get("loc"),
+        "msg": _sanitize_log_text(str(error.get("msg", ""))),
+        "type": error.get("type"),
+    } for error in exc.errors()]
+    logger.warning(
+        "Validation failed: %s %s -> %s error(s): %s",
+        request.method,
+        request.url.path,
+        len(safe_errors),
+        json.dumps(safe_errors, default=str),
+    )
+    return JSONResponse(
+        status_code=422,
+        content={"detail": jsonable_encoder(exc.errors())},
+    )
+
+
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok", "worker": "ready" if _node_is_ready() else "unavailable"}
@@ -731,13 +892,21 @@ async def health() -> dict[str, str]:
 async def extract_filter_plan_screenshot(
     request: FilterPlanScreenshotRequest,
 ) -> dict[str, Any]:
+    logger.info(
+        "Screenshot filter-plan extraction started: mimeType=%s imageChars=%s",
+        request.mimeType,
+        len(request.imageBase64),
+    )
     image_bytes = _decode_filter_plan_screenshot(request)
     try:
-        return await extract_filter_plan_from_image(image_bytes, request.mimeType)
+        result = await extract_filter_plan_from_image(image_bytes, request.mimeType)
+        logger.info("Screenshot filter-plan extraction succeeded")
+        return result
     except FilterPlanImageError as error:
+        logger.warning("Screenshot filter-plan rejected: %s", _sanitize_log_text(str(error)))
         raise HTTPException(status_code=422, detail=str(error)) from error
     except ScenarioGenerationError as error:
-        logger.error("Screenshot filter extraction failed: %s", error)
+        logger.error("Screenshot filter extraction failed: %s", _sanitize_log_text(str(error)))
         raise HTTPException(status_code=502, detail=str(error)) from error
 
 
@@ -756,6 +925,13 @@ async def scenario() -> dict[str, Any]:
 
 @app.post("/api/scenario/generate")
 async def generate_scenario(request: ScenarioGenerationRequest) -> dict[str, Any]:
+    logger.info(
+        "Vertex scenario generation started: urlA=%s urlB=%s requirements=%s useMidscene=%s",
+        _safe_url(request.urlA),
+        _safe_url(request.urlB),
+        len(request.requirements),
+        request.useMidscene,
+    )
     requirements = include_custom_requirements(request.requirements, request.other)
     try:
         scenario_yaml, model, inventory, repair_attempts = await generate_scenario_yaml(
@@ -771,9 +947,10 @@ async def generate_scenario(request: ScenarioGenerationRequest) -> dict[str, Any
             else None,
         )
     except ValueError as error:
+        logger.warning("Vertex scenario generation rejected: %s", _sanitize_log_text(str(error)))
         raise HTTPException(status_code=422, detail=str(error)) from error
     except ScenarioGenerationError as error:
-        logger.error("Vertex AI scenario generation failed: %s", error)
+        logger.error("Vertex AI scenario generation failed: %s", _sanitize_log_text(str(error)))
         raise HTTPException(status_code=502, detail=str(error)) from error
 
     output_directory = ROOT.parent / "output" / "generated_scenarios"
@@ -827,6 +1004,11 @@ async def generate_scenario(request: ScenarioGenerationRequest) -> dict[str, Any
 
 @app.post("/api/report-links/catch")
 async def catch_report_links(request: ReportLinkCatchRequest) -> dict[str, Any]:
+    logger.info(
+        "Report-link discovery started: workspace=%s report=%s",
+        request.workspace_name,
+        request.report_name,
+    )
     return await asyncio.to_thread(
         _forward_report_links,
         request.model_dump(),
@@ -835,6 +1017,16 @@ async def catch_report_links(request: ReportLinkCatchRequest) -> dict[str, Any]:
 
 @app.post("/api/extract")
 async def extract(request: ExtractionRequest) -> dict[str, Any]:
+    logger.info(
+        "Extraction started: urlA=%s urlB=%s requirements=%s useMidscene=%s "
+        "scenarioDiscovery=%s fullScenarioWorkflow=%s",
+        _safe_url(request.urlA),
+        _safe_url(request.urlB),
+        request.requirements,
+        request.useMidscene,
+        request.scenarioDiscovery,
+        request.fullScenarioWorkflow,
+    )
     payload = request.model_dump(mode="json", exclude={"reportMetadata"})
     result = await asyncio.to_thread(_forward_extraction, payload)
     if request.reportMetadata is not None:
@@ -842,8 +1034,11 @@ async def extract(request: ExtractionRequest) -> dict[str, Any]:
     if request.scenarioGeneration:
         result["scenarioGeneration"] = request.scenarioGeneration
     if request.scenarioDiscovery:
+        logger.info("Discovery extraction finished")
         return result
-    return await asyncio.to_thread(write_report_artifacts, result)
+    artifacts = await asyncio.to_thread(write_report_artifacts, result)
+    logger.info("Extraction finished and report artifacts written")
+    return artifacts
 
 
 @app.post("/api/extract/scenario")
@@ -966,6 +1161,7 @@ def list_runs() -> dict[str, Any]:
 @app.get("/api/runs/{run_id}/artifacts/{filename}")
 async def get_run_artifact(run_id: str, filename: str) -> FileResponse:
     if not RUN_ID_PATTERN.fullmatch(run_id):
+        logger.warning("Rejected run artifact request: invalid run_id=%s", run_id[:64])
         raise HTTPException(status_code=404, detail="Run artifact not found.")
     if filename not in {
         "scenario_generation.yml",
@@ -975,9 +1171,11 @@ async def get_run_artifact(run_id: str, filename: str) -> FileResponse:
         DOCX_REPORT_FILENAME,
         HIERARCHY_EXPORTS_ARCHIVE_FILENAME,
     }:
+        logger.warning("Rejected run artifact request: disallowed filename=%s", filename[:128])
         raise HTTPException(status_code=404, detail="Run artifact not found.")
     artifact_path = ROOT.parent / "output" / "runs" / run_id / filename
     if not artifact_path.is_file():
+        logger.warning("Run artifact not found on disk: run_id=%s filename=%s", run_id, filename)
         raise HTTPException(status_code=404, detail="Run artifact not found.")
     media_types = {
         ".json": "application/json",

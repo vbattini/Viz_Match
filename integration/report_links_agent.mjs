@@ -1,4 +1,16 @@
 import { waitForReportRender } from "./scenario_workflow.mjs";
+import { createLogger } from "./logger.mjs";
+
+const log = createLogger("report-links");
+
+function sanitizedUrlPath(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    return `${url.hostname}${url.pathname}`;
+  } catch {
+    return "unknown URL";
+  }
+}
 
 export const REPORT_LINK_STATUS = Object.freeze({
   PASS: "PASS",
@@ -130,6 +142,10 @@ export async function navigateToHome(
     throw new Error("The Power BI browser page has no valid URL.");
   }
   const homeOrigin = new URL(homeUrl).origin;
+  log.info("Navigating to Power BI Home", {
+    location: sanitizedUrlPath(homeUrl),
+    interactiveAuthTimeoutMs,
+  });
   const isHomeUrl = (url) =>
     url.origin === homeOrigin && url.pathname.replace(/\/+$/, "") === "/home";
 
@@ -158,6 +174,7 @@ export async function navigateToHome(
   let homeItemVisible = false;
   while (Date.now() < deadline) {
     if (await hasTenantAccessError()) {
+      log.warn("Power BI tenant rejected the selected account");
       throw new Error(
         "Microsoft rejected the selected account because it is not a member of this Power BI tenant. " +
         "Choose an authorized account or ask the tenant administrator to add it as a guest.",
@@ -169,6 +186,7 @@ export async function navigateToHome(
       currentUrl = null;
     }
     if (currentUrl && isHomeUrl(currentUrl) && await hasWorkspaceNavigation()) {
+      log.info("Power BI Home already visible with workspace navigation");
       onAuthenticated();
       return;
     }
@@ -179,6 +197,9 @@ export async function navigateToHome(
     await page.waitForTimeout(250);
   }
   if (!homeItemVisible) {
+    log.warn("Power BI Home navigation did not appear", {
+      location: await pageLocationSummary(page),
+    });
     throw new Error(
       `Power BI Home navigation did not appear on ${await pageLocationSummary(page)}. ` +
       (interactiveAuthTimeoutMs > 0
@@ -191,14 +212,19 @@ export async function navigateToHome(
     isHomeUrl,
     { timeout: shellTimeoutMs },
   );
+  log.info("Clicked Power BI Home menu item");
   const workspaceDeadline = Date.now() + shellTimeoutMs;
   while (Date.now() < workspaceDeadline) {
     if (await hasWorkspaceNavigation()) {
+      log.info("Power BI Home navigation verified");
       onAuthenticated();
       return;
     }
     await page.waitForTimeout(250);
   }
+  log.warn("Power BI Workspaces navigation did not appear", {
+    location: await pageLocationSummary(page),
+  });
   throw new Error(
     `Power BI Workspaces navigation did not appear on ${await pageLocationSummary(page)}. ` +
     "Check the authenticated storage state and Power BI tenant access.",
@@ -231,11 +257,15 @@ async function openWorkspacePanel(page, timeoutMs) {
     await page.waitForTimeout(250);
   }
   if (!panelAlreadyOpen && !openedPanel) {
+    log.warn("Power BI Workspaces panel did not open", {
+      location: await pageLocationSummary(page),
+    });
     throw new Error(
       `Power BI Workspaces navigation did not appear on ${await pageLocationSummary(page)}. ` +
       "Check the authenticated storage state and Power BI tenant access.",
     );
   }
+  log.info("Power BI Workspaces panel ready", { panelAlreadyOpen, openedPanel });
 
   const panelTimeoutMs = Math.min(timeoutMs, 30_000);
   await page.getByRole("heading", { name: "Workspaces", exact: true })
@@ -299,6 +329,11 @@ async function findWorkspaceButtons(page, search, expectedName, timeoutMs) {
     if (exactMatches.length || environmentMatches.length || Date.now() >= deadline) break;
     await page.waitForTimeout(100);
   } while (Date.now() < deadline);
+  log.info("Workspace search finished", {
+    expectedName,
+    exactMatches: exactMatches.length,
+    environmentMatches: environmentMatches.length,
+  });
   return exactMatches.length ? exactMatches : environmentMatches;
 }
 
@@ -364,6 +399,12 @@ async function findExactAssetLinks(page, expectedName, pathPattern, workspaceId,
     if (matches.length || invalidLinks.length || Date.now() >= deadline) break;
     await page.waitForTimeout(100);
   } while (Date.now() < deadline);
+  log.info("Exact asset link search finished", {
+    expectedName,
+    searchReady,
+    matches: matches.length,
+    invalidLinks: invalidLinks.length,
+  });
   return { matches, invalidLinks, searchReady };
 }
 
@@ -391,8 +432,10 @@ async function clickReportLink(page, link, timeoutMs) {
       timeoutPromise,
     ]);
     if (!reportPage) {
+      log.warn("Visible report link did not open a report page");
       throw new Error("The visible report link did not open a report page.");
     }
+    log.info("Report link opened", { popup: reportPage !== page });
     await reportPage.waitForLoadState("domcontentloaded", { timeout: timeoutMs });
     return reportPage;
   } finally {
@@ -411,6 +454,11 @@ async function inspectWorkspaceCandidate(page, candidateName, options) {
     renderWaiter,
     interactiveAuthTimeoutMs,
   } = options;
+  log.info("Inspecting workspace candidate", {
+    environment,
+    candidate: candidateName,
+    report: reportName,
+  });
   const workspaceSearch = await openWorkspacePanel(page, timeoutMs);
   const workspaces = await findWorkspaceButtons(
     page,
@@ -420,6 +468,10 @@ async function inspectWorkspaceCandidate(page, candidateName, options) {
   );
   if (!workspaces.length) return null;
   if (workspaces.length > 1) {
+    log.warn("Multiple workspace entries matched candidate", {
+      candidate: candidateName,
+      matches: workspaces.length,
+    });
     return sideResult(environment, semanticModelName, reportName, {
       status: REPORT_LINK_STATUS.UNABLE_TO_VERIFY,
       error: `Multiple workspace entries matched '${candidateName}': ${workspaces
@@ -442,6 +494,10 @@ async function inspectWorkspaceCandidate(page, candidateName, options) {
     });
   }
   const workspaceId = workspaceMatch[1];
+  log.info("Opened Power BI workspace", {
+    workspace: workspace.actualName,
+    workspaceId,
+  });
   const workspaceTitle = await page.title();
   if (!reportTitleMatches(workspaceTitle, workspace.actualName)) {
     return sideResult(environment, semanticModelName, reportName, {
@@ -494,6 +550,7 @@ async function inspectWorkspaceCandidate(page, candidateName, options) {
   try {
     const readiness = await renderWaiter(reportPage, reportSettleMs, timeoutMs);
     if (!readiness.ready) {
+      log.warn("Opened report did not finish rendering", { report: reportName });
       return sideResult(environment, semanticModelName, reportName, {
         workspace_name: workspace.actualName,
         workspace_id: workspaceId,
@@ -541,6 +598,12 @@ async function inspectWorkspaceCandidate(page, candidateName, options) {
       });
     }
 
+    log.info("Verified Power BI report link", {
+      environment,
+      workspace: workspace.actualName,
+      report: reportName,
+      status: REPORT_LINK_STATUS.PASS,
+    });
     return sideResult(environment, semanticModelName, reportName, {
       workspace_name: workspace.actualName,
       workspace_id: workspaceId,
@@ -582,6 +645,11 @@ async function discoverEnvironment(options) {
   } = options;
   const defaultResult = sideResult(environment, semanticModelName, reportName);
   let context;
+  log.info("Discovering report links for environment", {
+    environment,
+    candidates: workspaceCandidates.length,
+    report: reportName,
+  });
 
   try {
     context = await createContext();
@@ -610,6 +678,10 @@ async function discoverEnvironment(options) {
         });
         if (outcome) outcomes.push(outcome);
       } catch (error) {
+        log.warn("Workspace candidate discovery failed", {
+          environment,
+          candidate: candidateName,
+        }, error);
         outcomes.push(sideResult(environment, semanticModelName, reportName, {
           workspace_name: candidateName,
           status: REPORT_LINK_STATUS.UNABLE_TO_VERIFY,
@@ -622,6 +694,12 @@ async function discoverEnvironment(options) {
       (outcome) => outcome.status === REPORT_LINK_STATUS.UNABLE_TO_VERIFY,
     );
     const verified = outcomes.filter((outcome) => outcome.verified);
+    log.info("Workspace candidate outcomes", {
+      environment,
+      candidates: outcomes.length,
+      verified: verified.length,
+      ambiguous: ambiguous.length,
+    });
     if (ambiguous.length) {
       return sideResult(environment, semanticModelName, reportName, {
         status: REPORT_LINK_STATUS.UNABLE_TO_VERIFY,
@@ -650,6 +728,7 @@ async function discoverEnvironment(options) {
       candidate_results: outcomes,
     });
   } catch (error) {
+    log.error("Report link discovery failed", { environment }, error);
     return {
       ...defaultResult,
       status: REPORT_LINK_STATUS.UNABLE_TO_VERIFY,
@@ -696,16 +775,24 @@ export async function catchReportLinks({
   sequential = false,
   interactiveAuthTimeoutMs = 0,
 }) {
+  log.info("Starting Power BI report link capture", {
+    workspace: workspaceName,
+    report: reportName,
+    sequential,
+  });
   const requiredInputs = { workspaceName, reportName };
   for (const [name, value] of Object.entries(requiredInputs)) {
     if (typeof value !== "string" || !normalizeWhitespace(value)) {
+      log.error("Invalid report link capture input", { field: name });
       throw new TypeError(`${name} must be a non-empty string.`);
     }
   }
   if (typeof semanticModelName !== "string") {
+    log.error("Invalid report link capture input", { field: "semanticModelName" });
     throw new TypeError("semanticModelName must be text when provided.");
   }
   if (typeof createContext !== "function") {
+    log.error("Invalid report link capture input", { field: "createContext" });
     throw new TypeError("createContext must be a function.");
   }
 
@@ -766,6 +853,21 @@ export async function catchReportLinks({
     : [source.status, target.status].includes(REPORT_LINK_STATUS.FAIL)
       ? REPORT_LINK_STATUS.FAIL
       : REPORT_LINK_STATUS.UNABLE_TO_VERIFY;
+
+  if (verified) {
+    log.info("Power BI report link capture finished", {
+      status,
+      sourceStatus: source.status,
+      targetStatus: target.status,
+    });
+  } else {
+    log.warn("Power BI report link capture did not verify both environments", {
+      status,
+      sourceStatus: source.status,
+      targetStatus: target.status,
+      errors: errors.length,
+    });
+  }
 
   return {
     status,

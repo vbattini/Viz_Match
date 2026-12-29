@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
@@ -20,6 +21,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 from docx_report import DOCX_REPORT_FILENAME, generate_docx_report
 
 
+logger = logging.getLogger(__name__)
 HIERARCHY_EXPORTS_ARCHIVE_FILENAME = "hierarchy_data_exports.zip"
 
 FEATURE_KEYS = (
@@ -488,6 +490,11 @@ def compare_reports(result: dict[str, Any]) -> dict[str, Any]:
     compare = reports[1] if len(reports) > 1 else {}
     base_tabs = base.get("tabs") or []
     compare_tabs = compare.get("tabs") or []
+    logger.info(
+        "Comparing reports: baseTabs=%s compareTabs=%s",
+        len(base_tabs),
+        len(compare_tabs),
+    )
     tab_results = []
     for index in range(max(len(base_tabs), len(compare_tabs))):
         if index >= len(base_tabs) or index >= len(compare_tabs):
@@ -590,7 +597,7 @@ def compare_reports(result: dict[str, Any]) -> dict[str, Any]:
         overall_status = "Unable to Verify"
     else:
         overall_status = "Pass"
-    return {
+    comparison = {
         "dashboard_a": base.get("url"),
         "dashboard_b": compare.get("url"),
         "tab_count_a": len(base_tabs),
@@ -634,6 +641,12 @@ def compare_reports(result: dict[str, Any]) -> dict[str, Any]:
             if watchdog_incomplete else []
         ),
     }
+    logger.info(
+        "Comparison finished: status=%s tabs=%s",
+        comparison.get("status"),
+        len(tab_results),
+    )
+    return comparison
 
 
 def _excel_value(value: Any) -> Any:
@@ -5180,14 +5193,17 @@ def _write_xlsx(result: dict[str, Any], comparison: dict[str, Any], path: Path) 
         ([limitation] for limitation in comparison.get("limitations", [])),
     )
     workbook.save(path)
+    logger.info("Excel validation report written: %s", path)
 
 
 def write_report_artifacts(result: dict[str, Any]) -> dict[str, Any]:
     saved_run = result.get("savedRun") or {}
     directory = saved_run.get("directory")
     if not directory:
+        logger.error("Cannot write report artifacts: saved run directory is missing")
         raise ValueError("The extraction result does not contain a saved run directory.")
     run_directory = Path(directory)
+    logger.info("Writing report artifacts for run: %s", run_directory)
     comparison = compare_reports(result)
     result["comparison"] = comparison
     export_archive = _write_hierarchy_exports_archive(result, run_directory)
@@ -5205,6 +5221,7 @@ def write_report_artifacts(result: dict[str, Any]) -> dict[str, Any]:
         files.append(HIERARCHY_EXPORTS_ARCHIVE_FILENAME)
     saved_run["files"] = files
     result["savedRun"] = saved_run
+    logger.info("Report artifacts complete: status=%s files=%s", comparison.get("status"), len(files))
     return result
 
 
@@ -5233,4 +5250,5 @@ def _write_hierarchy_exports_archive(
     with ZipFile(archive_path, "w", compression=ZIP_DEFLATED) as archive:
         for file_path, archive_name in exports:
             archive.write(file_path, arcname=archive_name)
+    logger.info("Hierarchy exports archive written: %s files=%s", archive_path, len(exports))
     return archive_path
