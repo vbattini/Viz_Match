@@ -3,17 +3,160 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Power BI Dashboard Validator</title>
-    <link rel="stylesheet" href="/styles.css?v=20">
+    <title>Intelligent Power BI Dashboard Validation</title>
+    <link rel="stylesheet" href="/styles.css?v=35">
   </head>
   <body>
     <main class="shell">
       <header>
-        <h1>Power BI Dashboard Validator</h1>
-        <p class="subtitle">Discover both reports, generate page-by-page scenarios, and compare both dashboards concurrently.</p>
+        <p class="eyebrow">POWER BI DASHBOARD QUALITY</p>
+        <h1>Intelligent Power BI Dashboard Validation</h1>
+        <p class="subtitle">Compare dashboards with guided discovery, focused validation scenarios, and clear evidence.</p>
       </header>
 
-      <section class="panel dashboard-config-panel" aria-labelledby="dashboard-config-title">
+      <nav class="primary-tabs" role="tablist" aria-label="Main application sections">
+        <button
+          type="button"
+          class="primary-tab"
+          id="overview-tab"
+          role="tab"
+          aria-selected="false"
+          aria-controls="overview-panel"
+          tabindex="-1"
+          data-main-tab
+        >Overview</button>
+        <button
+          type="button"
+          class="primary-tab"
+          id="run-tab"
+          role="tab"
+          aria-selected="true"
+          aria-controls="run-panel"
+          tabindex="0"
+          data-main-tab
+        >Run</button>
+        <button
+          type="button"
+          class="primary-tab"
+          id="scenario-tab"
+          role="tab"
+          aria-selected="false"
+          aria-controls="scenario-panel"
+          tabindex="-1"
+          data-main-tab
+        >Scenario</button>
+        <button
+          type="button"
+          class="primary-tab"
+          id="results-tab"
+          role="tab"
+          aria-selected="false"
+          aria-controls="results-panel"
+          tabindex="-1"
+          data-main-tab
+        >Results</button>
+        <button
+          type="button"
+          class="primary-tab"
+          id="history-tab"
+          role="tab"
+          aria-selected="false"
+          aria-controls="history-panel"
+          tabindex="-1"
+          data-main-tab
+        >History</button>
+      </nav>
+      <p id="status" role="status" aria-live="polite"></p>
+
+      <section
+        id="overview-panel"
+        class="main-tab-panel"
+        role="tabpanel"
+        aria-labelledby="overview-tab"
+        tabindex="0"
+        hidden
+      >
+        <section class="panel overview-hero">
+          <div class="overview-hero-copy">
+            <p class="eyebrow">VALIDATION WORKSPACE</p>
+            <h2>Dashboard validation overview</h2>
+            <p>Discover dashboard features, generate page-specific scenarios, and compare the results with clear evidence.</p>
+            <div class="actions" aria-label="Overview actions">
+              <button type="button" class="primary" id="overview-start-run">Start a validation</button>
+              <button type="button" class="secondary" id="overview-open-history">View history</button>
+            </div>
+          </div>
+          <div class="overview-flow" aria-label="Validation workflow">
+            <div class="overview-flow-step"><span>01</span><strong>Discover</strong><small>Capture report structure</small></div>
+            <div class="overview-flow-step"><span>02</span><strong>Generate</strong><small>Create page scenarios</small></div>
+            <div class="overview-flow-step"><span>03</span><strong>Compare</strong><small>Review results and evidence</small></div>
+          </div>
+        </section>
+        <div class="overview-stats" aria-label="Saved validation summary">
+          <article class="overview-stat">
+            <span>Saved runs</span>
+            <strong id="overview-run-count">—</strong>
+          </article>
+          <article class="overview-stat">
+            <span>Latest result</span>
+            <strong id="overview-latest-result">—</strong>
+          </article>
+          <article class="overview-stat">
+            <span>Latest scenario generation</span>
+            <strong id="overview-latest-scenario">—</strong>
+          </article>
+        </div>
+        <section class="panel overview-latest-run">
+          <div class="section-heading">
+            <h2>Latest validation</h2>
+            <button type="button" class="link-button" id="overview-refresh-history">Refresh summary</button>
+          </div>
+          <p id="overview-latest-detail" role="status" aria-live="polite">Open Overview to load saved validation runs.</p>
+          <div id="overview-latest-artifacts"></div>
+        </section>
+      </section>
+
+      <section id="run-panel" class="main-tab-panel" role="tabpanel" aria-labelledby="run-tab" tabindex="0">
+        <div class="setup-tabs" role="tablist" aria-label="Run setup sections">
+          <button
+            type="button"
+            class="setup-tab"
+            id="dashboard-links-tab"
+            role="tab"
+            aria-selected="true"
+            aria-controls="dashboard-links-panel"
+            tabindex="0"
+            data-setup-tab
+          >
+            <span class="setup-tab-step" aria-hidden="true">01</span>
+            <span class="setup-tab-copy">
+              <span class="setup-tab-title">Dashboard links</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="setup-tab"
+            id="validation-settings-tab"
+            role="tab"
+            aria-selected="false"
+            aria-controls="validation-settings-panel"
+            tabindex="-1"
+            data-setup-tab
+          >
+            <span class="setup-tab-step" aria-hidden="true">02</span>
+            <span class="setup-tab-copy">
+              <span class="setup-tab-title">Validation options</span>
+            </span>
+          </button>
+        </div>
+
+      <section
+        class="panel dashboard-config-panel workspace-tab-panel"
+        id="dashboard-links-panel"
+        role="tabpanel"
+        aria-labelledby="dashboard-links-tab"
+        tabindex="0"
+      >
         <div class="section-heading dashboard-config-heading">
           <h2 id="dashboard-config-title">Dashboard link configuration</h2>
           <span id="dashboard-config-count" class="dashboard-config-count" aria-live="polite">0 of 10 jobs added</span>
@@ -78,7 +221,14 @@
       <form id="extract-form">
         <input type="hidden" name="urlA">
         <input type="hidden" name="urlB">
-        <section class="panel">
+        <section
+          class="panel workspace-tab-panel"
+          id="validation-settings-panel"
+          role="tabpanel"
+          aria-labelledby="validation-settings-tab"
+          tabindex="0"
+          hidden
+        >
           <div class="section-heading">
             <h2>Requirement filters</h2>
             <div class="actions">
@@ -269,11 +419,136 @@
         </section>
 
         <div class="form-actions">
-          <button class="primary" type="button" id="run-live-comparison">Start</button>
+          <p id="start-action-note" class="form-actions-note">
+            Starts live discovery, scenario generation, and dashboard comparison.
+          </p>
+          <button class="primary" type="button" id="run-live-comparison" aria-describedby="start-action-note">Start</button>
         </div>
-        <p id="status" role="status"></p>
       </form>
+      </section>
 
+      <section
+        id="scenario-panel"
+        class="main-tab-panel scenario-guide-panel"
+        role="tabpanel"
+        aria-labelledby="scenario-tab"
+        tabindex="0"
+        hidden
+      >
+        <section class="panel scenario-guide-intro">
+          <div>
+            <p class="eyebrow">SCENARIO GUIDE</p>
+            <h2>What each validation option does</h2>
+            <p>Use this guide to understand what the Run settings capture, which options perform interactions, and how filter plans are applied.</p>
+          </div>
+          <button type="button" class="primary" id="scenario-open-options">Review validation options</button>
+        </section>
+
+        <section class="panel scenario-guide-section">
+          <h2>Discovery and evidence options</h2>
+          <div class="scenario-guide-grid">
+            <article class="scenario-guide-card">
+              <h3>Full DOM feature inventory</h3>
+              <p>Inspects each report page for DOM-visible visuals, filters, slicers, and hierarchy controls. This inventory helps identify what can be captured and compared.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>Discover drill-down controls</h3>
+              <p>Finds visible drill-down controls. Discovery alone does not click them; select <strong>Run drill-down steps</strong> to perform and capture drill-down actions.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>Discover drill-through controls</h3>
+              <p>Finds drill-through controls exposed by the report. It does not navigate to a drill-through target page.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>Discover hierarchy expand controls</h3>
+              <p>Finds visible hierarchy expansion controls. To expand levels, also select <strong>Expand hierarchy levels</strong>.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>All table column headers</h3>
+              <p>Scrolls horizontally to capture headers through the end and merges overlapping headings, including grouped headings. Cell values are a separate option.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>Row-level headers</h3>
+              <p>Captures semantic row headers and row labels aligned with table or matrix cells. Rows outside the captured view are not inferred.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>Values</h3>
+              <p>Captures visible table or matrix cell text as evidence. It does not infer hidden rows or underlying data, and cell-by-cell comparison is not available.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>Visual types and titles</h3>
+              <p>Identifies visual titles or labels and classifies supported visual types when DOM evidence is sufficient. Unsupported or ambiguous types remain Unidentified; this is not data-value validation.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>Filters and slicers</h3>
+              <p>Identifies filter controls and visible selections. The right-side Power BI Filters pane is excluded. Interactive changes are limited to supported checkbox, dropdown, and radio slicers.</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="panel scenario-guide-section">
+          <h2>Interaction workflow options</h2>
+          <p class="scenario-guide-note"><strong>Required startup step:</strong> selected slicers are cleared before initial discovery and capture. Midscene or available Playwright clear-selection controls perform this step; it cannot be disabled.</p>
+          <div class="scenario-guide-grid">
+            <article class="scenario-guide-card">
+              <h3>Use Midscene for slicer clearing</h3>
+              <p>Uses Midscene for startup slicer clearing when credentials are available. If they are missing, clearing falls back to available Playwright controls. Drill and hierarchy actions remain target-scoped Playwright actions.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>Run drill-down steps</h3>
+              <p>Resets the target visual to its top level, drills one level at a time until the lowest level is confirmed, and captures a screenshot plus column and row headers after each confirmed step.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>Expand hierarchy levels</h3>
+              <p>Returns the target visual to its top level, expands one level at a time to the verified terminal level, then captures final-level headers and a screenshot. The final visual may also be exported using Data with current layout. An unverified action stops later mutations.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>Run filter scenarios</h3>
+              <p>Captures the starting dashboard state, then applies and captures selected filter states cumulatively. Only supported slicer controls are changed; a selection that cannot be verified stops later mutations.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>Capture screenshots for every dashboard page</h3>
+              <p>Requests screenshots for report pages as evidence. Capture waits for visuals to finish rendering; unresolved loading prevents capture or action. Evidence can increase run time.</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="panel scenario-guide-section">
+          <h2>Filter planning and custom requirements</h2>
+          <div class="scenario-guide-grid">
+            <article class="scenario-guide-card">
+              <h3>Automatic cumulative filter plan</h3>
+              <p>Leave the ordered plan empty to choose filters automatically. If <code>n</code> eligible slicers have shared nonblank values, the workflow randomly selects <code>floor(n / 2) + 1</code> distinct slicers and applies them cumulatively. With one eligible slicer, it captures Filter 1 only.</p>
+              <p>Base qualifies random values. If Base has an unusable result, another shared value is tried. If Base is usable but Compare has an error or no data, the value is kept and the Compare-side difference is reported.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>Ordered cumulative filter plan</h3>
+              <p>Enter one <code>Slicer name = selected value</code> per line to control the order. A plan supports up to 12 distinct slicers and requires specific, nonblank values; All and blank selections are not accepted. Each step retains earlier selections.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>Reference filter screenshot</h3>
+              <p>Paste, drag, or choose a PNG, JPEG, or WebP screenshot. The image is sent to Vertex AI only after <strong>Read filters from screenshot</strong>. Review the extracted selections, then choose <strong>Use these filters</strong>; reading a screenshot does not apply filters to the dashboards.</p>
+            </article>
+            <article class="scenario-guide-card">
+              <h3>Other custom requirement</h3>
+              <p>Enable <strong>Other</strong> to add an extra instruction when the built-in options do not cover a validation need. Keep it specific and evidence-based so the generated page scenarios can validate it.</p>
+            </article>
+          </div>
+          <p class="scenario-guide-note"><strong>Check all</strong> selects every built-in requirement and interaction phase, including drill-down, hierarchy expansion, and filter scenarios. Choose the options you need for a focused run; the required startup slicer clearing remains separate.</p>
+        </section>
+      </section>
+
+      <section
+        id="results-panel"
+        class="main-tab-panel"
+        role="tabpanel"
+        aria-labelledby="results-tab"
+        tabindex="0"
+        hidden
+      >
+      <p id="results-empty" class="empty-state">
+        No validation run yet. Start a run to see live progress, generated scenarios, and comparison reports here.
+      </p>
       <section id="run-progress" class="run-progress" aria-live="polite" hidden>
         <div class="run-progress-heading">
           <div class="run-progress-current">
@@ -315,7 +590,45 @@
           </table>
         </div>
       </section>
+      </section>
+
+      <section
+        id="history-panel"
+        class="main-tab-panel"
+        role="tabpanel"
+        aria-labelledby="history-tab"
+        tabindex="0"
+        hidden
+      >
+        <section class="panel history-panel">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">GENERATED SCENARIOS</p>
+              <h2>Validation history</h2>
+            </div>
+            <button type="button" class="secondary" id="refresh-run-history">Refresh history</button>
+          </div>
+          <p id="history-status" role="status" aria-live="polite">Select History to load saved runs.</p>
+          <p id="history-empty" class="empty-state history-empty" hidden>
+            No saved runs yet. Start a validation to add generated scenarios and report artifacts here.
+          </p>
+          <div id="history-table-container" class="table-scroll" hidden>
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th>Run ID</th>
+                  <th>Result</th>
+                  <th>Scenario generation</th>
+                  <th>Captured pages</th>
+                  <th>Artifacts</th>
+                </tr>
+              </thead>
+              <tbody id="history-rows"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
     </main>
-    <script type="module" src="/app.js?v=21"></script>
+    <script type="module" src="/app.js?v=26"></script>
   </body>
 </html>

@@ -6,6 +6,7 @@ import {
   createGcpWorkspaceCandidates,
   createSnowflakeWorkspaceCandidates,
   getGcpReportName,
+  navigateToHome,
 } from "../report_links_agent.mjs";
 
 const HOME_URL = "https://app.powerbi.com/home?ctid=test";
@@ -253,6 +254,38 @@ test("discovers both visible report links concurrently and verifies final URLs",
     assert.equal(result.target.report_id, "gcp-report");
     assert.equal(result.target.report_url, result.target_report_url);
     assert.equal(maximumActiveContexts, 2);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("discovers report links sequentially when sharing a browser profile", async () => {
+  const { browser, createContext } = await createMockPowerBiBrowser(defaultWorkspaces());
+  let activeContexts = 0;
+  let maximumActiveContexts = 0;
+  const sequentialContextFactory = async () => {
+    const context = await createContext();
+    activeContexts += 1;
+    maximumActiveContexts = Math.max(maximumActiveContexts, activeContexts);
+    context.once("close", () => { activeContexts -= 1; });
+    return context;
+  };
+
+  try {
+    const result = await catchReportLinks({
+      createContext: sequentialContextFactory,
+      workspaceName: "Supply Chain Dashboards",
+      semanticModelName: "Inventory Insights",
+      reportName: "LTMO",
+      homeUrl: HOME_URL,
+      timeoutMs: TEST_TIMEOUT_MS,
+      reportSettleMs: 1,
+      renderWaiter: async () => ({ ready: true }),
+      sequential: true,
+    });
+
+    assert.equal(result.status, "PASS");
+    assert.equal(maximumActiveContexts, 1);
   } finally {
     await browser.close();
   }
@@ -518,6 +551,115 @@ test("waits for delayed Power BI Home navigation before reporting unavailable", 
   } finally {
     await browser.close();
   }
+});
+
+test("waits for interactive Microsoft sign-in and confirms the Workspaces shell", async () => {
+  const startedAt = Date.now();
+  let currentUrl = "https://login.microsoftonline.com/tenant/oauth2/v2.0/authorize";
+  let authenticated = false;
+  const page = {
+    url: () => currentUrl,
+    getByRole(role, { name }) {
+      return {
+        first() {
+          return this;
+        },
+        async isVisible() {
+          return role === "menuitem" && name === "Workspaces" &&
+            currentUrl.startsWith("https://app.powerbi.com/home");
+        },
+      };
+    },
+    async waitForTimeout(timeoutMs) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(timeoutMs, 20)));
+      if (Date.now() - startedAt >= 40) currentUrl = HOME_URL;
+    },
+  };
+
+  await navigateToHome(
+    page,
+    HOME_URL,
+    TEST_TIMEOUT_MS,
+    1_000,
+    () => { authenticated = true; },
+  );
+
+  assert.equal(authenticated, true);
+});
+
+test("passes the interactive authentication timeout through environment discovery", async () => {
+  const result = await catchReportLinks({
+    createContext: async () => ({
+      async newPage() {
+        return {
+          setDefaultTimeout() {},
+          setDefaultNavigationTimeout() {},
+          async goto() {},
+          url: () => "https://login.microsoftonline.com/tenant/authorize",
+          getByRole() {
+            return {
+              first() {
+                return this;
+              },
+              async isVisible() {
+                return false;
+              },
+            };
+          },
+          async waitForTimeout() {},
+        };
+      },
+      async close() {},
+    }),
+    workspaceName: "Supply Chain Inventory Management",
+    reportName: "LTMO",
+    homeUrl: HOME_URL,
+    timeoutMs: 1,
+    interactiveAuthTimeoutMs: 1,
+  });
+
+  assert.equal(result.status, "UNABLE TO VERIFY");
+  assert.match(result.errors.join(" "), /Complete Microsoft sign-in/);
+  assert.doesNotMatch(
+    result.errors.join(" "),
+    /interactiveAuthTimeoutMs is not defined/,
+  );
+});
+
+test("reports tenant account rejection immediately instead of waiting for auth timeout", async () => {
+  let waitCalls = 0;
+  const page = {
+    url: () => "https://login.microsoftonline.com/tenant/oauth2/v2.0/authorize",
+    getByRole() {
+      return {
+        first() {
+          return this;
+        },
+        async isVisible() {
+          return false;
+        },
+      };
+    },
+    getByText() {
+      return {
+        first() {
+          return this;
+        },
+        async isVisible() {
+          return true;
+        },
+      };
+    },
+    async waitForTimeout() {
+      waitCalls += 1;
+    },
+  };
+
+  await assert.rejects(
+    navigateToHome(page, HOME_URL, 300_000, 300_000),
+    /Microsoft rejected the selected account because it is not a member of this Power BI tenant/,
+  );
+  assert.equal(waitCalls, 0);
 });
 
 test("returns authenticated-state setup failures without report URLs", async () => {

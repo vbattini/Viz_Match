@@ -6,6 +6,21 @@ const generatedScenario = document.querySelector("#generated-scenario");
 const scenarioYamlOutput = document.querySelector("#scenario-yaml");
 const scenarioGenerationMeta = document.querySelector("#scenario-generation-meta");
 const comparisonResults = document.querySelector("#comparison-results");
+const resultsEmpty = document.querySelector("#results-empty");
+const resultsPanel = document.querySelector("#results-panel");
+const overviewTab = document.querySelector("#overview-tab");
+const runTab = document.querySelector("#run-tab");
+const resultsTab = document.querySelector("#results-tab");
+const historyTab = document.querySelector("#history-tab");
+const historyStatus = document.querySelector("#history-status");
+const historyEmpty = document.querySelector("#history-empty");
+const historyTableContainer = document.querySelector("#history-table-container");
+const historyRows = document.querySelector("#history-rows");
+const overviewRunCount = document.querySelector("#overview-run-count");
+const overviewLatestResult = document.querySelector("#overview-latest-result");
+const overviewLatestScenario = document.querySelector("#overview-latest-scenario");
+const overviewLatestDetail = document.querySelector("#overview-latest-detail");
+const overviewLatestArtifacts = document.querySelector("#overview-latest-artifacts");
 const comparisonSummary = document.querySelector("#comparison-summary");
 const comparisonRows = document.querySelector("#comparison-rows");
 const runProgress = document.querySelector("#run-progress");
@@ -33,6 +48,14 @@ let filterScreenshotPreviewUrl = "";
 let extractedScreenshotFilterPlan = null;
 const MAX_FILTER_SCREENSHOT_BYTES = 4 * 1024 * 1024;
 const FIXED_TAB_PARALLELISM = 4;
+const HISTORY_ARTIFACT_LABELS = [
+  ["scenario_generation.yml", "Scenario YAML"],
+  ["comparison.json", "Comparison JSON"],
+  ["final_report.xlsx", "Feature report XLSX"],
+  ["visual_differences_report.xlsx", "Excel report"],
+  ["dashboard_comparison_report.docx", "DOCX report"],
+  ["hierarchy_data_exports.zip", "Hierarchy exports"],
+];
 const SUPPORTED_FILTER_SCREENSHOT_TYPES = new Set([
   "image/jpeg",
   "image/png",
@@ -63,6 +86,66 @@ const dashboardConfigClearButton = document.querySelector("#dashboard-config-cle
 let selectedDashboardConfigRow = null;
 let dashboardConfigLookupInProgress = false;
 let verifiedReportLinks = null;
+function initializeTabs(selector) {
+  const tabs = [...document.querySelectorAll(selector)];
+
+  function activateTab(tab, moveFocus = false) {
+    if (!tabs.includes(tab)) {
+      throw new Error("Cannot activate a tab that does not belong to this tab list.");
+    }
+    tabs.forEach((currentTab) => {
+      const active = currentTab === tab;
+      const panelId = currentTab.getAttribute("aria-controls");
+      const panel = panelId ? document.getElementById(panelId) : null;
+      if (!panel) throw new Error(`Tab panel "${panelId}" was not found.`);
+      currentTab.setAttribute("aria-selected", String(active));
+      currentTab.tabIndex = active ? 0 : -1;
+      panel.hidden = !active;
+    });
+    if (tab === overviewTab || tab === historyTab) void loadRunHistory();
+    if (moveFocus) tab.focus();
+  }
+
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => activateTab(tab));
+    tab.addEventListener("keydown", (event) => {
+      let nextIndex;
+      if (event.key === "ArrowRight") {
+        nextIndex = (index + 1) % tabs.length;
+      } else if (event.key === "ArrowLeft") {
+        nextIndex = (index - 1 + tabs.length) % tabs.length;
+      } else if (event.key === "Home") {
+        nextIndex = 0;
+      } else if (event.key === "End") {
+        nextIndex = tabs.length - 1;
+      } else {
+        return;
+      }
+      event.preventDefault();
+      activateTab(tabs[nextIndex], true);
+    });
+  });
+
+  return activateTab;
+}
+
+const activateMainTab = initializeTabs("[data-main-tab]");
+const activateSetupTab = initializeTabs("[data-setup-tab]");
+
+document.querySelector("#overview-refresh-history")
+  .addEventListener("click", () => { void loadRunHistory(); });
+document.querySelector("#refresh-run-history")
+  .addEventListener("click", () => { void loadRunHistory(); });
+document.querySelector("#overview-start-run").addEventListener("click", () => {
+  activateMainTab(runTab, true);
+});
+document.querySelector("#overview-open-history").addEventListener("click", () => {
+  activateMainTab(historyTab, true);
+});
+document.querySelector("#scenario-open-options").addEventListener("click", () => {
+  activateMainTab(runTab, true);
+  activateSetupTab(document.querySelector("#validation-settings-tab"), true);
+});
 
 function getDashboardConfigValues(row) {
   return Object.fromEntries(DASHBOARD_CONFIG_FIELDS.map(([field]) => [
@@ -892,6 +975,145 @@ function renderComparison(payload) {
   return displayStatus;
 }
 
+function statusClassForResult(status) {
+  if (status === "Pass") return "success";
+  if (status === "Fail") return "error";
+  return "warning";
+}
+
+function createHistoryArtifactLinks(run) {
+  const links = document.createElement("div");
+  links.className = "history-artifact-links";
+  for (const [filename, label] of HISTORY_ARTIFACT_LABELS) {
+    if (!run.artifacts.includes(filename)) continue;
+    const link = document.createElement("a");
+    link.className = "link-button";
+    link.href = `/api/runs/${encodeURIComponent(run.runId)}/artifacts/${encodeURIComponent(filename)}`;
+    link.textContent = label;
+    link.setAttribute("aria-label", `${label} for run ${run.runId}`);
+    links.append(link);
+  }
+  if (!links.childElementCount) {
+    const note = document.createElement("span");
+    note.textContent = "No downloadable artifacts";
+    links.append(note);
+  }
+  return links;
+}
+
+function renderRunHistory(payload) {
+  if (
+    !payload ||
+    !Array.isArray(payload.runs) ||
+    !Number.isInteger(payload.totalCount) ||
+    payload.totalCount < payload.runs.length
+  ) {
+    throw new Error("The run history response is incomplete.");
+  }
+  for (const run of payload.runs) {
+    if (
+      !run ||
+      typeof run.runId !== "string" ||
+      typeof run.status !== "string" ||
+      typeof run.scenarioStatus !== "string" ||
+      !Array.isArray(run.artifacts)
+    ) {
+      throw new Error("The run history response contains an invalid run record.");
+    }
+  }
+
+  historyRows.replaceChildren();
+  for (const run of payload.runs) {
+    const row = document.createElement("tr");
+    const runIdCell = document.createElement("td");
+    const runId = document.createElement("code");
+    runId.textContent = run.runId;
+    runIdCell.append(runId);
+
+    const resultCell = document.createElement("td");
+    const result = document.createElement("span");
+    result.className = statusClassForResult(run.status);
+    result.textContent = run.status;
+    resultCell.append(result);
+
+    const watchdogCell = document.createElement("td");
+    watchdogCell.textContent = run.scenarioStatus;
+
+    const pagesCell = document.createElement("td");
+    pagesCell.textContent =
+      `Base ${run.basePageCount ?? "—"} / Compare ${run.comparePageCount ?? "—"}`;
+
+    const artifactsCell = document.createElement("td");
+    artifactsCell.append(createHistoryArtifactLinks(run));
+    row.append(runIdCell, resultCell, watchdogCell, pagesCell, artifactsCell);
+    historyRows.append(row);
+  }
+
+  const latestRun = payload.runs[0];
+  overviewRunCount.textContent = String(payload.totalCount);
+  if (!latestRun) {
+    overviewLatestResult.textContent = "No runs";
+    overviewLatestResult.className = "";
+    overviewLatestScenario.textContent = "Not available";
+    overviewLatestScenario.className = "";
+    overviewLatestDetail.textContent =
+      "No saved runs yet. Start a validation run to see its summary and scenario artifacts here.";
+    overviewLatestArtifacts.replaceChildren();
+    historyEmpty.hidden = false;
+    historyTableContainer.hidden = true;
+    historyStatus.textContent = "No saved validation runs were found.";
+    historyStatus.className = "";
+    return;
+  }
+
+  overviewLatestResult.textContent = latestRun.status;
+  overviewLatestResult.className = statusClassForResult(latestRun.status);
+  overviewLatestScenario.textContent = latestRun.scenarioStatus;
+  overviewLatestScenario.className =
+    latestRun.scenarioStatus === "validated" ? "success" : "warning";
+  overviewLatestDetail.textContent =
+    `Run ${latestRun.runId}. Captured pages: Base ${latestRun.basePageCount ?? "—"} / ` +
+    `Compare ${latestRun.comparePageCount ?? "—"}.`;
+  overviewLatestArtifacts.replaceChildren(createHistoryArtifactLinks(latestRun));
+  historyEmpty.hidden = true;
+  historyTableContainer.hidden = false;
+  historyStatus.textContent =
+    `Showing ${payload.runs.length} of ${payload.totalCount} saved validation runs.`;
+  historyStatus.className = "success";
+}
+
+async function loadRunHistory() {
+  historyStatus.textContent = "Loading saved validation runs...";
+  historyStatus.className = "";
+  try {
+    const response = await fetch("/api/runs");
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new Error("The run history service returned an invalid response.");
+    }
+    if (!response.ok) {
+      throw new Error(payload.detail || "Could not load saved validation runs.");
+    }
+    renderRunHistory(payload);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Could not load saved validation runs.";
+    historyRows.replaceChildren();
+    historyEmpty.hidden = true;
+    historyTableContainer.hidden = true;
+    historyStatus.textContent = message;
+    historyStatus.className = "error";
+    overviewRunCount.textContent = "Unavailable";
+    overviewLatestResult.textContent = "Unavailable";
+    overviewLatestResult.className = "warning";
+    overviewLatestScenario.textContent = "Unavailable";
+    overviewLatestScenario.className = "warning";
+    overviewLatestDetail.textContent = `Saved run history could not be loaded: ${message}`;
+    overviewLatestArtifacts.replaceChildren();
+  }
+}
+
 document.querySelector("#download-scenario-yaml").addEventListener("click", () => {
   if (!latestScenarioYaml) return;
   const blob = new Blob([latestScenarioYaml], { type: "text/yaml;charset=utf-8" });
@@ -1285,6 +1507,9 @@ document.querySelector("#run-live-comparison").addEventListener("click", async (
     status.className = "error";
     return;
   }
+  resultsEmpty.hidden = true;
+  activateMainTab(resultsTab, true);
+  resultsPanel.scrollIntoView({ block: "start" });
   setRunBusy(true);
   startProgress([
     "Live DOM discovery",
@@ -1349,6 +1574,7 @@ document.querySelector("#run-live-comparison").addEventListener("click", async (
       ? "success"
       : comparisonStatus === "Fail" ? "error" : "warning";
     finishProgress();
+    await loadRunHistory();
   } catch (error) {
     status.textContent = error.message;
     status.className = "error";

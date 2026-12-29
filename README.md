@@ -99,10 +99,11 @@ extraction and the other supported report interactions.
    selected requirements. Deterministic contract checks validate the plan
    before execution; repair attempts are bounded.
 5. **Execute approved plans.** FastAPI forwards the validated plan to the
-   Node.js worker. Base and Compare dashboards run concurrently; the UI
-   processes up to four report tabs per dashboard in parallel. Each tab gets
-   isolated browser state. The Watchdog enforces the approved action order,
-   phase, target, and evidence requirements.
+   Node.js worker. By default, Base and Compare dashboards run concurrently
+   and the UI processes up to four report tabs per dashboard in parallel.
+   Shared-profile runs use one browser context and process dashboards and tabs
+   sequentially. The Watchdog enforces the approved action order, phase,
+   target, and evidence requirements.
 6. **Capture and compare.** Playwright records requested DOM features,
    screenshots, selected filter states, and interaction evidence. The Python
    reporting layer compares supported structures and workflow results.
@@ -158,7 +159,7 @@ selected value contains all expected business data.
 | --- | --- |
 | UI | HTML5, CSS, browser-native JavaScript |
 | API | Python, FastAPI, Uvicorn, Pydantic, `python-dotenv` |
-| Browser automation | Node.js ES modules, Playwright, Chromium by default; Microsoft Edge for headed runs |
+| Browser automation | Node.js ES modules and Playwright; bundled Chromium by default, with optional Firefox, Microsoft Edge, Chromium-compatible persistent profiles (including Island when policy permits), or Playwright Extension attachment to a signed-in Chromium profile |
 | Optional browser assistance | `@midscene/web` for slicer clearing when enabled |
 | AI planning and screenshot reading | Google ADK (`LlmAgent`, `Runner`), Google GenAI SDK, Vertex AI; model is configurable with `VERTEX_AI_MODEL` |
 | Plan and request formats | JSON, YAML, Pydantic request models, `integration/scenario_contract.json` |
@@ -218,9 +219,10 @@ comparisons are reported separately from screenshot-based visual checks.
 
 ## Configuration and security
 
-- Power BI access uses an authorized Playwright storage-state file configured
-  with `POWERBI_STORAGE_STATE`. Keep that file private and out of version
-  control.
+- Power BI access can use an authorized Playwright storage-state file
+  configured with `POWERBI_STORAGE_STATE` or an existing Chrome/Edge profile
+  attached through the Playwright Extension. Keep storage-state files private
+  and out of version control.
 - Vertex AI uses Application Default Credentials or
   `GOOGLE_APPLICATION_CREDENTIALS`, plus `GOOGLE_CLOUD_PROJECT`,
   `GOOGLE_CLOUD_LOCATION`, and optionally `VERTEX_AI_MODEL`.

@@ -19,6 +19,22 @@ async function startUiServer(reportLinkResult, scenarioDiscoveryResponse = null)
   const scenarioGenerationBodies = [];
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://127.0.0.1");
+    if (url.pathname === "/api/runs" && request.method === "GET") {
+      const completedRun = extractionBodies.some((body) => !body.scenarioDiscovery);
+      const runs = completedRun
+        ? [{
+          runId: "test-run",
+          status: "Pass",
+          scenarioStatus: "validated",
+          basePageCount: 1,
+          comparePageCount: 1,
+          artifacts: ["scenario_generation.yml"],
+        }]
+        : [];
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ runs, totalCount: runs.length }));
+      return;
+    }
     if (url.pathname === "/api/report-links/catch" && request.method === "POST") {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
@@ -119,6 +135,281 @@ async function pasteWorksheetRange(page, selector, text) {
     target.dispatchEvent(event);
   }, { targetSelector: selector, clipboardText: text });
 }
+
+test("main tabs, Run subtabs, and run routing work", async () => {
+  const browser = await chromium.launch({ headless: true });
+
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    const [html, css, appScript, customRequirements] = await Promise.all([
+      readFile(path.join(publicRoot, "index.html"), "utf8"),
+      readFile(path.join(publicRoot, "styles.css"), "utf8"),
+      readFile(path.join(publicRoot, "app.js"), "utf8"),
+      readFile(path.join(publicRoot, "custom_requirements.js"), "utf8"),
+    ]);
+    const inlineAppScript = appScript.replace(
+      /^import \{ includeCustomRequirements \} from "\.\/custom_requirements\.js";/m,
+      customRequirements.replace(/^export\s+/m, ""),
+    );
+    const fetchStub = `<script>
+      let hasCompletedRun = false;
+      window.fetch = async (input, options = {}) => {
+        const url = String(input);
+        const body = JSON.parse(options.body || "{}");
+        if (url === "/api/runs") {
+          const runs = hasCompletedRun
+            ? [{
+              runId: "test-run",
+              status: "Pass",
+              scenarioStatus: "validated",
+              basePageCount: 1,
+              comparePageCount: 1,
+              artifacts: ["scenario_generation.yml"],
+            }]
+            : [];
+          return { ok: true, json: async () => ({ runs, totalCount: runs.length }) };
+        }
+        if (url === "/api/extract" && !body.scenarioDiscovery) hasCompletedRun = true;
+        const payload = url === "/api/scenario/generate"
+          ? {
+            scenarioPlans: [{ id: "test-plan" }],
+            scenarioYaml: "scenario: test",
+            provider: "test",
+            model: "test",
+            inventorySummary: [{}],
+            requirements: ["dom"],
+            skippedRequirements: {},
+            scenarioWatchdog: { status: "validated", repairAttempts: 0 },
+          }
+          : url === "/api/extract" && body.scenarioDiscovery
+            ? {
+              reports: [
+                { tabs: [{ tabName: "Report", domValidation: { valid: true } }] },
+                { tabs: [{ tabName: "Report", domValidation: { valid: true } }] },
+              ],
+            }
+            : {
+              comparison: { status: "Pass", tab_count_a: 1, tab_count_b: 1, tabs: [] },
+              savedRun: { runId: "test-run", files: [] },
+              scenarioWatchdog: { status: "completed" },
+            };
+        return { ok: true, json: async () => payload };
+      };
+    </script>`;
+    const pageHtml = html
+      .replace(
+        /<link rel="stylesheet" href="\/styles\.css\?v=\d+">/,
+        `<style>${css}</style>`,
+      )
+      .replace(
+        /<script type="module" src="\/app\.js\?v=\d+"><\/script>/,
+        `${fetchStub}<script type="module">${inlineAppScript}</script>`,
+      );
+    await page.setContent(pageHtml);
+      const background = await page.locator("body").evaluate((element) => (
+        getComputedStyle(element).backgroundImage
+      ));
+      assert.match(background, /radial-gradient/, "the CSS color backdrop should remain");
+      assert.match(background, /linear-gradient/, "the CSS color backdrop should remain");
+      assert.doesNotMatch(background, /url\(/, "the background image should be removed");
+
+      const contrastRatios = await page.evaluate(() => {
+        const luminance = (color) => {
+          const channels = color.match(/[\d.]+/g).slice(0, 3).map(Number)
+            .map((channel) => {
+              const normalized = channel / 255;
+              return normalized <= 0.04045
+                ? normalized / 12.92
+                : ((normalized + 0.055) / 1.055) ** 2.4;
+            });
+          return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+        };
+        const contrast = (foreground, background) => {
+          const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+          return (values[0] + 0.05) / (values[1] + 0.05);
+        };
+        const urlField = document.querySelector(
+          "#dashboard-config-rows input.dashboard-config-url-input",
+        );
+        const urlStyle = getComputedStyle(urlField);
+        const textarea = document.querySelector("#filter-plan");
+        const textareaStyle = getComputedStyle(textarea);
+        const checkbox = document.querySelector('input[type="checkbox"][name="requirements"]');
+        const disabledButton = document.querySelector("#read-filter-screenshot");
+        const disabledButtonStyle = getComputedStyle(disabledButton);
+        return {
+          urlText: contrast(urlStyle.color, urlStyle.backgroundColor),
+          urlPlaceholder: contrast(
+            getComputedStyle(urlField, "::placeholder").color,
+            urlStyle.backgroundColor,
+          ),
+          urlBoundary: contrast(urlStyle.borderTopColor, urlStyle.backgroundColor),
+          textareaText: contrast(textareaStyle.color, textareaStyle.backgroundColor),
+          textareaPlaceholder: contrast(
+            getComputedStyle(textarea, "::placeholder").color,
+            textareaStyle.backgroundColor,
+          ),
+          textareaBoundary: contrast(
+            textareaStyle.borderTopColor,
+            textareaStyle.backgroundColor,
+          ),
+          checkboxAccent: contrast(getComputedStyle(checkbox).accentColor, "rgb(255, 255, 255)"),
+          disabledButtonText: contrast(
+            disabledButtonStyle.color,
+            disabledButtonStyle.backgroundColor,
+          ),
+        };
+      });
+      assert.ok(contrastRatios.urlText >= 4.5, "worksheet URL text should meet WCAG AA contrast");
+      assert.ok(
+        contrastRatios.urlPlaceholder >= 4.5,
+        "worksheet URL placeholder should meet WCAG AA contrast",
+      );
+      assert.ok(contrastRatios.urlBoundary >= 3, "worksheet URL field boundary should be visible");
+      assert.ok(contrastRatios.textareaText >= 4.5, "textarea text should meet WCAG AA contrast");
+      assert.ok(
+        contrastRatios.textareaPlaceholder >= 4.5,
+        "textarea placeholder should meet WCAG AA contrast",
+      );
+      assert.ok(contrastRatios.textareaBoundary >= 3, "textarea boundary should be visible");
+      assert.ok(contrastRatios.checkboxAccent >= 3, "checkbox accent should be distinguishable");
+      assert.ok(
+        contrastRatios.disabledButtonText >= 4.5,
+        "disabled button text should remain readable",
+      );
+
+      const headerBounds = await page.locator("header").boundingBox();
+      assert.ok(headerBounds && headerBounds.height < 120, "the page header should stay compact");
+      assert.equal(
+        await page.locator("h1").innerText(),
+        "Intelligent Power BI Dashboard Validation",
+      );
+      await page.setViewportSize({ width: 360, height: 720 });
+      for (const selector of [".primary-tabs", ".setup-tabs"]) {
+        const layout = await page.locator(selector).evaluate((element) => ({
+          clientWidth: element.clientWidth,
+          scrollWidth: element.scrollWidth,
+          overflowX: getComputedStyle(element).overflowX,
+        }));
+        assert.equal(layout.overflowX, "visible", `${selector} should not create a scroll area`);
+        assert.ok(
+          layout.scrollWidth <= layout.clientWidth,
+          `${selector} should wrap to fit a narrow viewport`,
+        );
+      }
+      await page.setViewportSize({ width: 1280, height: 720 });
+
+      const runTab = page.locator("#run-tab");
+      const overviewTab = page.locator("#overview-tab");
+      const scenarioTab = page.locator("#scenario-tab");
+      const resultsTab = page.locator("#results-tab");
+      const historyTab = page.locator("#history-tab");
+      assert.equal(await runTab.getAttribute("aria-selected"), "true");
+      assert.equal(await page.locator("[data-main-tab]").count(), 5);
+      assert.equal(await page.locator("[data-setup-tab]").count(), 2);
+
+      await scenarioTab.click();
+      assert.equal(await page.locator("#scenario-panel").isVisible(), true);
+      assert.equal(
+        await page.getByRole("heading", { name: "What each validation option does" }).count(),
+        1,
+      );
+      assert.equal(await page.getByRole("heading", { name: "Full DOM feature inventory" }).count(), 1);
+      assert.equal(await page.getByRole("heading", { name: "Ordered cumulative filter plan" }).count(), 1);
+      await page.getByRole("button", { name: "Review validation options" }).click();
+      assert.equal(await page.locator("#run-panel").isVisible(), true);
+      assert.equal(await page.locator("#validation-settings-panel").isVisible(), true);
+      await page.locator("#dashboard-links-tab").click();
+
+      await overviewTab.click();
+      assert.equal(await page.locator("#overview-panel").isVisible(), true);
+      assert.equal(await page.locator("#run-panel").isVisible(), false);
+      assert.equal(await page.locator("#overview-start-run").isVisible(), true);
+      await historyTab.click();
+      await page.waitForFunction(() =>
+        document.querySelector("#history-status")?.textContent?.includes("No saved validation runs"),
+      );
+      assert.equal(await page.locator("#history-panel").isVisible(), true);
+      assert.equal(await page.locator("#history-empty").isVisible(), true);
+      await historyTab.press("ArrowRight");
+      assert.equal(await overviewTab.getAttribute("aria-selected"), "true");
+      assert.equal(await page.locator("#overview-panel").isVisible(), true);
+
+      await resultsTab.click();
+      assert.equal(await page.locator("#run-panel").isVisible(), false);
+      assert.equal(await page.locator("#results-panel").isVisible(), true);
+      assert.equal(await page.locator("#results-empty").isVisible(), true);
+      await resultsTab.press("ArrowLeft");
+      assert.equal(await scenarioTab.getAttribute("aria-selected"), "true");
+      await scenarioTab.press("ArrowLeft");
+      assert.equal(await runTab.getAttribute("aria-selected"), "true");
+      assert.equal(
+        await page.evaluate(() => document.activeElement.id),
+        "run-tab",
+      );
+
+    const dashboardLinksTab = page.locator("#dashboard-links-tab");
+    const validationOptionsTab = page.locator("#validation-settings-tab");
+    assert.equal(await dashboardLinksTab.getAttribute("aria-selected"), "true");
+    await validationOptionsTab.click();
+    assert.equal(await validationOptionsTab.getAttribute("aria-selected"), "true");
+    assert.equal(await page.locator("#dashboard-links-panel").isVisible(), false);
+    assert.equal(await page.locator("#validation-settings-panel").isVisible(), true);
+    await validationOptionsTab.press("ArrowLeft");
+    assert.equal(await dashboardLinksTab.getAttribute("aria-selected"), "true");
+    assert.equal(
+      await page.evaluate(() => document.activeElement.id),
+      "dashboard-links-tab",
+    );
+    await validationOptionsTab.click();
+
+    await page.locator("#validation-settings-panel .requirements-dropdown > summary").click();
+    await page.locator(".workflow-guide > summary").click();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+
+    const scrollY = await page.evaluate(() => window.scrollY);
+    const actionBounds = await page.locator(".form-actions").boundingBox();
+    assert.ok(scrollY > 0, "the setup page should be scrollable");
+    assert.ok(actionBounds, "the run action bar should remain rendered");
+    assert.ok(actionBounds.y >= 0 && actionBounds.y + actionBounds.height <= 720);
+    assert.equal(await page.getByRole("button", { name: "Start" }).isVisible(), true);
+    assert.match(
+      await page.locator("#start-action-note").innerText(),
+      /discovery, scenario generation, and dashboard comparison/i,
+    );
+    await page.evaluate(([sourceUrl, targetUrl]) => {
+      document.querySelector('input[name="urlA"]').value = sourceUrl;
+      document.querySelector('input[name="urlB"]').value = targetUrl;
+    }, [
+      "https://app.powerbi.com/groups/source/reports/source-report",
+      "https://app.powerbi.com/groups/target/reports/target-report",
+    ]);
+    await page.getByRole("button", { name: "Start" }).click();
+    await page.waitForFunction(
+      () => {
+        const status = document.querySelector("#status");
+        return status?.textContent?.includes("Run test-run") || status?.classList.contains("error");
+      },
+      null,
+      { timeout: 5000 },
+    );
+    const runStatus = await page.locator("#status").innerText();
+    assert.match(runStatus, /Run test-run/, `unexpected run result: ${runStatus}`);
+    assert.equal(await page.locator("#results-tab").getAttribute("aria-selected"), "true");
+    assert.equal(await page.locator("#run-panel").isVisible(), false);
+    assert.equal(await page.locator("#results-panel").isVisible(), true);
+    assert.equal(await page.locator("#results-empty").isVisible(), false);
+    await page.waitForFunction(() =>
+      document.querySelector("#overview-run-count")?.textContent === "1",
+    );
+    await historyTab.click();
+    await page.waitForFunction(() => document.querySelector("#history-rows tr"));
+    assert.match(await page.locator("#history-rows").innerText(), /test-run/);
+    assert.match(await page.locator("#history-rows").innerText(), /Scenario YAML/);
+  } finally {
+    await browser.close();
+  }
+});
 
 test("Catch links works without semantic-model metadata", async () => {
   const sourceUrl = "https://app.powerbi.com/groups/source/reports/source-report";

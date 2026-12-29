@@ -12,6 +12,12 @@ npm install
 npx playwright install chromium
 ```
 
+Firefox can be installed for an optional Firefox run with:
+
+```powershell
+node .\node_modules\playwright\cli.js install firefox
+```
+
 ## Run the FastAPI extraction UI
 
 Runtime settings are loaded from the repository-root `.env` file. Set
@@ -33,13 +39,140 @@ $env:PBI_HEADLESS = "false"
 npm run ui
 ```
 
+To use a different Chromium-compatible browser for a visible run, set
+`PBI_BROWSER_EXECUTABLE_PATH` to its executable before starting the UI. For
+Chrome:
+
+```powershell
+$env:PBI_HEADLESS = "false"
+$env:PBI_BROWSER_EXECUTABLE_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"
+npm run ui
+```
+
+By default, Playwright starts a fresh browser context and loads
+`POWERBI_STORAGE_STATE` when configured. `PBI_BROWSER_EXECUTABLE_PATH` selects
+the browser executable; it does not select or reuse that browser's signed-in
+profile.
+
+For interactive Catch Links sign-in, start the UI with `PBI_HEADLESS=false`.
+The visible browser waits up to `PBI_DEFAULT_TIMEOUT_MS` for Microsoft sign-in
+to finish and Power BI Workspaces to appear. In local storage-state mode, the
+verified state is saved to `POWERBI_STORAGE_STATE`; when that variable is unset,
+it is saved to the repository-root `auth.json` and reused for the second
+environment and later headed runs. If Microsoft reports that the selected
+account does not exist in the tenant, choose an authorized account or ask the
+tenant administrator to add it as a guest; Catch Links reports this rejection
+immediately instead of waiting for the full interactive timeout. Keep this
+file private and enter credentials only in the browser.
+
+For Chromium automation contexts, the worker pre-grants the Local network
+access permission to `https://app.powerbi.com` only. This prevents repeated
+Power BI local-network prompts in worker-managed or attached browser contexts
+without changing permissions for other sites. The VS Code Integrated Browser
+and Edge sessions opened outside the worker have separate permission settings.
+
+To reuse a profile that is already open in Chrome or Edge, prefer the official
+[Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm).
+Install it in the intended browser profile, then open `chrome://version` or
+`edge://version` and use the final folder in **Profile Path**:
+
+```powershell
+$profileDirectory = 'Default'
+$env:PBI_BROWSER_ENGINE = 'chromium'
+$env:PBI_BROWSER_EXTENSION_ENDPOINT = "extension://chrome/$([uri]::EscapeDataString($profileDirectory))"
+$env:PBI_BROWSER_EXECUTABLE_PATH = ''
+$env:PBI_BROWSER_USER_DATA_DIR = ''
+$env:POWERBI_STORAGE_STATE = ''
+$env:PBI_HEADLESS = 'false'
+```
+
+For Edge, replace the `chrome` channel with `msedge`. On the first connection,
+approve the Playwright Extension prompt in the browser. The automation uses
+that profile's existing session without copying profile files or exporting
+cookies. If extension installation is blocked by organizational policy, ask
+IT to approve the extension; do not bypass the browser policy.
+Extension-attached runs share one browser context and process dashboards and
+tabs sequentially.
+
+Island-specific compatibility with the Playwright Extension is unverified.
+For Island, use the direct persistent-profile mode below only if your
+organization's policy permits it. The project currently automates through
+Playwright; this is separate from Island's Enterprise Browser for Agents MCP
+service. If Island blocks direct automation, ask your Island administrator to
+enable its approved MCP service rather than bypassing browser policy.
+
+As an alternative, the optional persistent-profile mode opens the specified
+profile directly; it does not copy profile files or export cookies. Use it only
+if your organization's policy permits browser automation with that profile.
+The browser must be fully closed before the validator opens the same profile.
+Persistent-profile runs also use one browser context and process dashboards
+and tabs sequentially to avoid competing profile sessions.
+
+To select a profile, open `chrome://version` (or `edge://version` / the
+equivalent page in your Chromium browser) in the signed-in browser and note
+**Profile Path**. Its parent is `PBI_BROWSER_USER_DATA_DIR`; its final folder
+name is `PBI_BROWSER_PROFILE_DIRECTORY`. Keep the profile outside the
+repository and do not share or commit it. For a Chrome profile, for example:
+
+```powershell
+$profilePath = 'C:\Users\<you>\AppData\Local\Google\Chrome\User Data\Default'
+$env:PBI_BROWSER_ENGINE = 'chromium'
+$env:PBI_BROWSER_USER_DATA_DIR = Split-Path $profilePath -Parent
+$env:PBI_BROWSER_PROFILE_DIRECTORY = Split-Path $profilePath -Leaf
+$env:PBI_BROWSER_EXECUTABLE_PATH = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+$env:PBI_HEADLESS = 'false'
+$env:POWERBI_STORAGE_STATE = ''
+```
+
+For Island, open `chrome://version` in the signed-in Island browser and copy its
+**Profile Path** directory (for example, a folder ending in `Default` or
+`Profile 1`). Copy the **Profile Path** field, not **Executable Path**, the
+Island installation folder under `Program Files`, or the Start Menu
+`Island.lnk` shortcut.
+Close all Island windows before starting the validator; it will open a new
+visible Island process using that profile, not attach to an already-running
+window. The headed Island launch also passes
+`--source-shortcut-location=start-menu`:
+
+```powershell
+$profilePath = (Read-Host 'Paste only the Profile Path field from chrome://version, not an executable or shortcut').Trim().Trim('"')
+if ($profilePath -match '\.(exe|lnk)$') {
+    throw 'This is an executable or shortcut. Copy the Profile Path directory from chrome://version instead.'
+}
+if ($profilePath -like "$env:ProgramFiles\*") {
+    throw 'This is under Program Files, the browser installation location. Copy the Profile Path field, not Executable Path.'
+}
+if ($profilePath -match '[\\/]Start Menu[\\/]Programs(?:[\\/]|$)') {
+    throw 'This is the Windows Start Menu, not a browser profile. Copy the Profile Path field from chrome://version.'
+}
+$env:PBI_BROWSER_ENGINE = 'chromium'
+$env:PBI_BROWSER_USER_DATA_DIR = Split-Path $profilePath -Parent
+$env:PBI_BROWSER_PROFILE_DIRECTORY = Split-Path $profilePath -Leaf
+$env:PBI_BROWSER_EXECUTABLE_PATH = 'C:\Program Files\Island\Island\Application\Island.exe'
+$env:PBI_BROWSER_EXTENSION_ENDPOINT = ''
+$env:POWERBI_STORAGE_STATE = ''
+$env:PBI_HEADLESS = 'false'
+$env:PBI_NODE_PORT = '8096'
+python -m uvicorn api:app --app-dir '.\integration' --host 127.0.0.1 --port 8092
+```
+
+Set `PBI_BROWSER_EXECUTABLE_PATH` to the executable matching that profile
+(leave it unset for Microsoft Edge). Close every window/process using the
+profile before starting a capture. `PBI_BROWSER_USER_DATA_DIR` is supported
+only with `PBI_BROWSER_ENGINE=chromium`; a profile already open in another
+browser process will fail to launch. When this variable is unset, existing
+fresh-context behavior is unchanged.
+
+Set `PBI_BROWSER_ENGINE` to `firefox` to use Playwright's bundled Firefox
+instead of Chromium. It is a separate automation browser, not the normal
+Firefox installation or its signed-in private-window profile. Clear
+`PBI_BROWSER_EXECUTABLE_PATH` for Firefox mode. `PBI_BROWSER_ENGINE` defaults
+to `chromium`, and
 `PBI_HEADLESS` defaults to `true`, so leave it unset (or set it to `true`) for
-headless runs. Restart the UI after changing the setting. Headed runs process
-both dashboards and up to four tabs per dashboard concurrently, so multiple
-browser pages may appear. Microsoft Edge must be installed for headed runs;
-headed Edge windows are maximized and use the display's viewport size. Headless
-runs continue to use Playwright's bundled Chromium at the fixed 1920 x 1080
-capture viewport.
+headless runs. Restart the UI after changing these settings. Headed runs
+process both dashboards and up to four tabs per dashboard concurrently, so
+multiple browser pages may appear. Headed Chromium windows are maximized;
+headless runs use the fixed 1920 x 1080 capture viewport.
 
 Open <http://127.0.0.1:8090>. `npm run ui` starts FastAPI, which serves the UI,
 forwards capture requests to the Node Playwright worker, and generates the
@@ -74,6 +207,11 @@ features to extract, add any custom requirement, and select **Start**. This
 single run action
 performs live discovery, generates a scenario for each report page, executes
 those scenarios on both dashboards, and compares their captured DOM state.
+The main navigation provides an **Overview** of saved runs, **Run** setup
+(Dashboard links and Validation options), a **Scenario** guide with descriptions
+of each option, current **Results**, and **History** with generated scenario
+YAML and available report artifacts. History reads the 50 most recent run
+summaries from `output/runs` without exposing dashboard URLs.
 Power BI main-document navigation failures (HTTP 4xx/5xx) are reported
 immediately instead of waiting for the full render timeout.
 If link discovery cannot see Power BI's Workspaces navigation, confirm that
@@ -83,12 +221,14 @@ FastAPI validates the request and manages the internal Node worker. The UI alway
 for DOM extraction. The extractor discovers report tabs in displayed order, creates an isolated
 Playwright context for each tab, processes up to four tabs per dashboard in
 parallel by default, and combines the tab results back in their original order.
+Extension-attached and persistent-profile runs share a browser context and
+process dashboards and tabs sequentially.
 Tab activation uses a verified click with a forced-click fallback; tabs that
 still fail activation are reported as incomplete instead of being hidden by a
 successful dashboard status.
-The Base and Compare dashboards are always processed concurrently. The UI
-uses a fixed maximum of four tabs per dashboard; interaction workflows use
-the same parallelism.
+The Base and Compare dashboards run concurrently by default. Shared-profile
+runs process them sequentially. The UI uses a fixed maximum of four tabs per
+dashboard by default; interaction workflows use the same parallelism.
 The internal worker accepts JSON request bodies up to 16 MiB; larger requests
 receive an explicit HTTP 413 response instead of a dropped connection.
 Generated scenarios are validated before execution and dispatched only through
@@ -332,8 +472,9 @@ records **Unable to Verify**, stops later state-changing phases, and allows one
 final read-only capture. A stable final capture can complete execution, but the
 hierarchy check remains unverified and the comparison is not reported as a
 pass.
-Workflow pages use the fixed four-tab parallelism per dashboard; the Base and
-Compare dashboards are processed concurrently.
+Workflow pages use the fixed four-tab parallelism per dashboard by default;
+the Base and Compare dashboards are also processed concurrently by default.
+Shared-profile runs process both dashboards and tabs sequentially.
 The shared `scenario_contract.json` is the source of truth for Python scenario
 generation and the JavaScript executor: it limits plan size, defines legal
 actions and action-specific targets, and lists the evidence required before an
@@ -740,7 +881,56 @@ Create a Playwright storage state file outside source control:
 npx playwright codegen --save-storage=..\auth.json https://app.powerbi.com/
 ```
 
-Sign in, close the browser, and keep `auth.json` private.
+For Firefox, use `--browser firefox`:
+
+```powershell
+node .\node_modules\playwright\cli.js codegen --browser firefox --save-storage=..\auth.json https://app.powerbi.com/
+```
+
+Sign in in the Playwright-opened browser, close it to save the state, and keep
+`auth.json` private. The state may expire or be rejected by organization policy;
+it does not copy or reuse a desktop Firefox or Island profile.
+
+## Store Power BI session state in Google Cloud Secret Manager
+
+The UI can use Secret Manager as the source for Playwright storage state and
+save a changed state as soon as Power BI authentication is verified during
+Catch Links, even if report discovery cannot find a requested report, or after
+a DOM-validated extraction. This stores browser cookies and local storage, not
+the account password; the state is still a sensitive credential. The feature
+does not export cookies from shared browser profiles.
+
+Create a secret and seed its first version with a Playwright storage-state
+file. First complete a fresh sign-in and make sure `auth.json` contains the
+resulting Playwright storage state. The seeding script stores small states as
+JSON and Brotli-compresses larger states when they can fit within Secret
+Manager's 64 KiB payload limit. Run these commands from the repository root,
+replacing the project ID with the intended GCP project:
+
+```powershell
+$projectId = '<project-id>'
+gcloud secrets create pbi-auth-state --replication-policy=automatic --project=$projectId
+$env:PBI_AUTH_SECRET_NAME = "projects/$projectId/secrets/pbi-auth-state"
+$env:POWERBI_STORAGE_STATE = (Join-Path (Get-Location) 'auth.json')
+node .\integration\seed_powerbi_auth_secret.mjs
+```
+
+Grant the identity used by Google Application Default Credentials
+`roles/secretmanager.secretAccessor` and `roles/secretmanager.secretVersionAdder`
+on that secret. Configure its full resource name in the repository-root `.env`:
+
+```text
+PBI_AUTH_SECRET_NAME=projects/<project-id>/secrets/pbi-auth-state
+```
+
+When `PBI_AUTH_SECRET_NAME` is configured, the latest secret version is used
+instead of `POWERBI_STORAGE_STATE`; clear the latter to avoid ambiguity. The
+secret must contain a valid Playwright storage-state version before starting
+the UI; `seed_powerbi_auth_secret.mjs` creates the first version from the local
+file. Set `PBI_AUTH_SECRET_NAME` in the UI process environment and clear
+`POWERBI_STORAGE_STATE`, then restart the UI. A successful response includes
+`authStatePersisted: true` when the captured state is stored or already
+current. The latest secret version is updated only when the state changes.
 
 ## Run a Midscene task
 

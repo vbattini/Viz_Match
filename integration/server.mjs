@@ -4,7 +4,12 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
-import { chromium } from "playwright";
+import { chromium, firefox } from "playwright";
+import {
+  createAuthStateRecorder,
+  createAuthStateSecretStore,
+  normalizeAuthSecretName,
+} from "./powerbi_auth_secret.mjs";
 import { collectFilterDescriptors } from "./filter_capture.mjs";
 import {
   cleanReportPageName,
@@ -15,7 +20,11 @@ import {
 import { collectSlicerOptionScrolls } from "./slicer_scroll.mjs";
 import { runDashboardsConcurrently } from "./dashboard_concurrency.mjs";
 import { createFilterScenarioCoordinator } from "./filter_scenario_coordinator.mjs";
-import { catchReportLinks } from "./report_links_agent.mjs";
+import {
+  catchReportLinks,
+  DEFAULT_POWER_BI_HOME_URL,
+  REPORT_LINK_STATUS,
+} from "./report_links_agent.mjs";
 import { readJson } from "./request_json.mjs";
 import { captureReportVerticalScroll } from "./report_scroll.mjs";
 import { resetReportViewToDefault } from "./report_reset.mjs";
@@ -59,14 +68,242 @@ function isBrowserHeadless(value) {
   return String(value ?? "").trim().toLowerCase() !== "false";
 }
 
-function getBrowserLaunchOptions(value) {
-  const headless = isBrowserHeadless(value);
-  return headless
-    ? { headless }
-    : { headless, channel: "msedge", args: ["--start-maximized"] };
+function getBrowserEngine(value) {
+  const engine = String(value ?? "chromium").trim().toLowerCase();
+  if (engine === "chromium" || engine === "firefox") return engine;
+  throw new Error(
+    `Unsupported PBI_BROWSER_ENGINE "${value}". Expected "chromium" or "firefox".`,
+  );
 }
 
-const browserLaunchOptions = getBrowserLaunchOptions(process.env.PBI_HEADLESS);
+function getBrowserUserDataDir(value) {
+  const rawDirectory = typeof value === "string" ? value.trim() : "";
+  const configuredDirectory = rawDirectory.startsWith('"') &&
+    rawDirectory.endsWith('"')
+    ? rawDirectory.slice(1, -1).trim()
+    : rawDirectory;
+  if (!configuredDirectory) return null;
+  if (configuredDirectory.includes('"')) {
+    throw new Error(
+      "PBI_BROWSER_USER_DATA_DIR must be an unquoted directory path. Check that the Island Profile Path, not the Island executable, was entered.",
+    );
+  }
+  if (/\.exe$/i.test(configuredDirectory)) {
+    throw new Error(
+      "PBI_BROWSER_USER_DATA_DIR must be the browser's user-data directory, not its executable. Set Island.exe in PBI_BROWSER_EXECUTABLE_PATH and use the directory from Island's chrome://version Profile Path.",
+    );
+  }
+  if (
+    process.platform === "win32" &&
+    /(?:^|[\\/])Program Files(?: \(x86\))?[\\/]/i.test(configuredDirectory)
+  ) {
+    throw new Error(
+      "PBI_BROWSER_USER_DATA_DIR points under Program Files, which is the browser installation location, not the signed-in profile. Copy the Profile Path field from Island's chrome://version page; keep Island.exe in PBI_BROWSER_EXECUTABLE_PATH.",
+    );
+  }
+  if (/[\\/]Start Menu[\\/]Programs(?:[\\/]|$)/i.test(configuredDirectory)) {
+    throw new Error(
+      "PBI_BROWSER_USER_DATA_DIR points to the Windows Start Menu, not a browser profile. Island.lnk is only a shortcut; use the Profile Path field from Island's chrome://version page.",
+    );
+  }
+  return path.isAbsolute(configuredDirectory)
+    ? path.resolve(configuredDirectory)
+    : path.resolve(root, configuredDirectory);
+}
+
+function getBrowserProfileDirectory(value) {
+  const profileDirectory = typeof value === "string" && value.trim()
+    ? value.trim()
+    : "Default";
+  if (
+    profileDirectory === "." ||
+    profileDirectory === ".." ||
+    /[\\/]/.test(profileDirectory)
+  ) {
+    throw new Error(
+      "PBI_BROWSER_PROFILE_DIRECTORY must be a single profile folder name, such as Default or Profile 1.",
+    );
+  }
+  if (/\.exe$/i.test(profileDirectory)) {
+    throw new Error(
+      "PBI_BROWSER_PROFILE_DIRECTORY must be a profile folder name such as Default or Profile 1; Island.exe belongs in PBI_BROWSER_EXECUTABLE_PATH.",
+    );
+  }
+  if (/\.lnk$/i.test(profileDirectory)) {
+    throw new Error(
+      "PBI_BROWSER_PROFILE_DIRECTORY is a Windows shortcut, not a profile folder. Copy Island's Profile Path field from chrome://version.",
+    );
+  }
+  return profileDirectory;
+}
+
+function getBrowserExtensionEndpoint(value) {
+  const endpoint = typeof value === "string" ? value.trim() : "";
+  if (!endpoint) return null;
+
+  let parsedEndpoint;
+  try {
+    parsedEndpoint = new URL(endpoint);
+  } catch {
+    throw new Error(
+      'PBI_BROWSER_EXTENSION_ENDPOINT must be a Playwright Extension URL, such as "extension://chrome/Default".',
+    );
+  }
+  if (parsedEndpoint.protocol !== "extension:") {
+    throw new Error(
+      'PBI_BROWSER_EXTENSION_ENDPOINT must be a Playwright Extension URL, such as "extension://chrome/Default".',
+    );
+  }
+  const supportedChannels = new Set([
+    "chrome",
+    "chrome-beta",
+    "chrome-canary",
+    "chrome-dev",
+    "chromium",
+    "msedge",
+    "msedge-beta",
+    "msedge-canary",
+    "msedge-dev",
+  ]);
+  const profileDirectory = parsedEndpoint.pathname.replace(/^\//, "");
+  const supportedQueryParameters = new Set(["executablePath", "userDataDir"]);
+  const unsupportedQueryParameter = [...parsedEndpoint.searchParams.keys()]
+    .find((key) => !supportedQueryParameters.has(key));
+  if (
+    !supportedChannels.has(parsedEndpoint.hostname.toLowerCase()) ||
+    parsedEndpoint.port ||
+    parsedEndpoint.username ||
+    parsedEndpoint.password ||
+    parsedEndpoint.hash ||
+    profileDirectory.includes("/") ||
+    /%2f/i.test(profileDirectory) ||
+    unsupportedQueryParameter
+  ) {
+    throw new Error(
+      'PBI_BROWSER_EXTENSION_ENDPOINT must target a supported Chromium profile, such as "extension://chrome/Default" or "extension://msedge/Default".',
+    );
+  }
+  return endpoint;
+}
+
+function getBrowserLaunchOptions(
+  value,
+  executablePath,
+  engineValue = "chromium",
+  profileDirectory = null,
+) {
+  const headless = isBrowserHeadless(value);
+  const engine = getBrowserEngine(engineValue);
+  const configuredExecutablePath = typeof executablePath === "string"
+    ? executablePath.trim()
+    : "";
+  const configuredProfileDirectory = typeof profileDirectory === "string"
+    ? profileDirectory.trim()
+    : "";
+  const isIslandExecutable = /(?:^|[\\/])island\.exe$/i.test(
+    configuredExecutablePath,
+  );
+  if (engine === "firefox") {
+    if (configuredProfileDirectory) {
+      throw new Error(
+        "PBI_BROWSER_PROFILE_DIRECTORY is supported only with the Chromium engine.",
+      );
+    }
+    if (!headless && configuredExecutablePath) {
+      throw new Error(
+        "PBI_BROWSER_EXECUTABLE_PATH is supported only with the Chromium engine. " +
+        "Firefox mode requires Playwright's bundled browser and cannot attach to a system Firefox profile.",
+      );
+    }
+    return { headless };
+  }
+  const args = [
+    ...(headless ? [] : ["--start-maximized"]),
+    ...(!headless && isIslandExecutable
+      ? ["--source-shortcut-location=start-menu"]
+      : []),
+    ...(configuredProfileDirectory
+      ? [`--profile-directory=${configuredProfileDirectory}`]
+      : []),
+  ];
+  const launchOptions = {
+    headless,
+    ...(args.length ? { args } : {}),
+  };
+  if (headless) return launchOptions;
+  return configuredExecutablePath
+    ? { ...launchOptions, executablePath: configuredExecutablePath }
+    : { ...launchOptions, channel: "msedge" };
+}
+
+const browserEngine = getBrowserEngine(process.env.PBI_BROWSER_ENGINE);
+const powerBiOrigin = new URL(DEFAULT_POWER_BI_HOME_URL).origin;
+const browserUserDataDir = getBrowserUserDataDir(process.env.PBI_BROWSER_USER_DATA_DIR);
+if (browserUserDataDir && browserEngine !== "chromium") {
+  throw new Error("PBI_BROWSER_USER_DATA_DIR is supported only with the Chromium engine.");
+}
+const browserExtensionEndpoint = getBrowserExtensionEndpoint(
+  process.env.PBI_BROWSER_EXTENSION_ENDPOINT,
+);
+if (browserExtensionEndpoint && browserEngine !== "chromium") {
+  throw new Error(
+    "PBI_BROWSER_EXTENSION_ENDPOINT is supported only with the Chromium engine.",
+  );
+}
+if (browserExtensionEndpoint && browserUserDataDir) {
+  throw new Error(
+    "Set either PBI_BROWSER_EXTENSION_ENDPOINT or PBI_BROWSER_USER_DATA_DIR, not both.",
+  );
+}
+if (
+  browserExtensionEndpoint &&
+  process.env.PBI_BROWSER_EXECUTABLE_PATH?.trim()
+) {
+  throw new Error(
+    "PBI_BROWSER_EXECUTABLE_PATH is not used with PBI_BROWSER_EXTENSION_ENDPOINT; remove it from the environment.",
+  );
+}
+if (
+  browserExtensionEndpoint &&
+  process.env.POWERBI_STORAGE_STATE?.trim()
+) {
+  throw new Error(
+    "Clear POWERBI_STORAGE_STATE when using PBI_BROWSER_EXTENSION_ENDPOINT; authentication comes from the attached browser profile.",
+  );
+}
+const browserUsesSharedProfile = Boolean(
+  browserUserDataDir || browserExtensionEndpoint,
+);
+const powerBiAuthSecretName = normalizeAuthSecretName(
+  process.env.PBI_AUTH_SECRET_NAME,
+);
+if (powerBiAuthSecretName && browserUsesSharedProfile) {
+  throw new Error(
+    "PBI_AUTH_SECRET_NAME cannot be used with a shared browser profile. " +
+    "Use a fresh Playwright context; shared-profile cookies are not exported.",
+  );
+}
+if (
+  powerBiAuthSecretName &&
+  process.env.POWERBI_STORAGE_STATE?.trim()
+) {
+  console.warn(
+    "PBI_AUTH_SECRET_NAME is configured and takes precedence over POWERBI_STORAGE_STATE.",
+  );
+}
+const powerBiAuthStateStore = powerBiAuthSecretName
+  ? createAuthStateSecretStore(powerBiAuthSecretName)
+  : null;
+const browserProfileDirectory = browserUserDataDir
+  ? getBrowserProfileDirectory(process.env.PBI_BROWSER_PROFILE_DIRECTORY)
+  : null;
+const browserType = browserEngine === "firefox" ? firefox : chromium;
+const browserLaunchOptions = getBrowserLaunchOptions(
+  process.env.PBI_HEADLESS,
+  process.env.PBI_BROWSER_EXECUTABLE_PATH,
+  browserEngine,
+  browserProfileDirectory,
+);
 
 const DRILL_DOWN_CONTROL_SELECTOR = [
   "[aria-label*='Drill down' i]",
@@ -275,6 +512,146 @@ function contextOptions(storageState) {
   return getBrowserContextOptions(storageState, browserLaunchOptions.headless);
 }
 
+async function grantPowerBiLocalNetworkAccess(context) {
+  if (browserEngine !== "chromium") return;
+  await context.grantPermissions(
+    ["local-network-access"],
+    { origin: powerBiOrigin },
+  );
+}
+
+async function launchAutomationBrowser(
+  storageState,
+  userDataDir = browserUserDataDir,
+  launchOptions = browserLaunchOptions,
+) {
+  if (browserExtensionEndpoint) {
+    try {
+      return await browserType.connectOverCDP(browserExtensionEndpoint, {
+        timeout: Math.max(defaultTimeoutMs, 30_000),
+        headers: {
+          "x-playwright-extension-client-name": "Viz Match Power BI Validator",
+          "x-playwright-extension-tab-group": "false",
+        },
+      });
+    } catch (error) {
+      throw new Error(
+        `Could not connect to the browser profile at "${browserExtensionEndpoint}". ` +
+        "Install the Playwright Extension in that Chrome or Edge profile and approve " +
+        "the connection in the browser. " +
+        (error instanceof Error ? error.message : String(error)),
+      );
+    }
+  }
+  if (userDataDir) {
+    try {
+      return await browserType.launchPersistentContext(userDataDir, {
+        ...launchOptions,
+        ...getBrowserContextOptions(storageState, launchOptions.headless),
+      });
+    } catch (error) {
+      throw new Error(
+        `Could not launch the persistent browser profile at "${userDataDir}". ` +
+        "Close all browser windows using that profile and verify the configured " +
+        "browser executable and profile folder. " +
+        (error instanceof Error ? error.message : String(error)),
+      );
+    }
+  }
+  return browserType.launch(launchOptions);
+}
+
+function getSharedProfileContext(browser) {
+  if (browserUserDataDir) return browser;
+  const context = browser.contexts?.()[0];
+  if (!context) {
+    throw new Error(
+      "The browser extension connection did not expose a profile context. " +
+      "Approve the Playwright connection in the browser and retry.",
+    );
+  }
+  return context;
+}
+
+async function createAutomationPageContext(
+  browser,
+  storageState,
+  useSharedProfile = browserUsesSharedProfile,
+  authStateRecorder = null,
+) {
+  if (useSharedProfile) {
+    const context = getSharedProfileContext(browser);
+    await grantPowerBiLocalNetworkAccess(context);
+    return {
+      context,
+      close: closeOwnedPage,
+    };
+  }
+  const context = await browser.newContext(contextOptions(storageState));
+  try {
+    await grantPowerBiLocalNetworkAccess(context);
+  } catch (error) {
+    await context.close();
+    throw error;
+  }
+  return {
+    context,
+    close: async () => {
+      try {
+        if (authStateRecorder) await authStateRecorder.capture(context);
+      } finally {
+        await context.close();
+      }
+    },
+  };
+}
+
+async function closeOwnedPage(page) {
+  if (page && !page.isClosed()) await page.close();
+}
+
+async function createAutomationContext(
+  browser,
+  storageState,
+  authStateRecorder = null,
+  localAuthStatePath = null,
+  onAuthStateSaved = null,
+  useSharedProfile = browserUsesSharedProfile,
+) {
+  const pageContext = await createAutomationPageContext(
+    browser,
+    storageState,
+    useSharedProfile,
+    null,
+  );
+  let page;
+  let authenticated = false;
+  return {
+    markAuthenticated() {
+      authenticated = true;
+    },
+    newPage: async () => {
+      page = await pageContext.context.newPage();
+      return page;
+    },
+    close: async () => {
+      let authStateSaved = false;
+      try {
+        if (authenticated && authStateRecorder) {
+          await authStateRecorder.capture(pageContext.context);
+        }
+        if (authenticated && localAuthStatePath) {
+          await pageContext.context.storageState({ path: localAuthStatePath });
+          authStateSaved = true;
+        }
+      } finally {
+        await pageContext.close(page);
+      }
+      if (authStateSaved && onAuthStateSaved) onAuthStateSaved(localAuthStatePath);
+    },
+  };
+}
+
 async function navigateToReportPage(page, url, options) {
   let resolveErrorResponse;
   const errorResponse = new Promise((resolve) => {
@@ -321,6 +698,39 @@ function getBrowserContextOptions(storageState, headless) {
     acceptDownloads: true,
     viewport: headless ? captureViewport : null,
   };
+}
+
+function secretManagerAuthError(action, error) {
+  const detail = error instanceof Error ? ` ${error.message}` : ` ${String(error)}`;
+  const wrapped = new Error(
+    `Could not ${action} Power BI auth state in Google Cloud Secret Manager.${detail}`,
+  );
+  wrapped.statusCode = 503;
+  return wrapped;
+}
+
+async function getPowerBiStorageState() {
+  if (powerBiAuthStateStore) {
+    try {
+      return await powerBiAuthStateStore.load();
+    } catch (error) {
+      throw secretManagerAuthError("load", error);
+    }
+  }
+
+  const configuredPath = process.env.POWERBI_STORAGE_STATE?.trim();
+  if (!configuredPath) return undefined;
+  return path.isAbsolute(configuredPath)
+    ? path.resolve(configuredPath)
+    : path.resolve(root, configuredPath);
+}
+
+async function persistPowerBiAuthState(authStateRecorder) {
+  try {
+    await authStateRecorder.persist();
+  } catch (error) {
+    throw secretManagerAuthError("save", error);
+  }
 }
 
 function isFilterPlanWorkflowEnabled({ scenarioDiscovery, useMidscene, workflowPhases }) {
@@ -2109,10 +2519,24 @@ async function hideVisibleFilterPane(page) {
   return false;
 }
 
-async function discoverTabs(browser, url, storageState, resetInitialView, useMidscene) {
-  const context = await browser.newContext(contextOptions(storageState));
-  const page = await context.newPage();
+async function discoverTabs(
+  browser,
+  url,
+  storageState,
+  resetInitialView,
+  useMidscene,
+  authStateRecorder = null,
+) {
+  const pageContext = await createAutomationPageContext(
+    browser,
+    storageState,
+    browserUsesSharedProfile,
+    authStateRecorder,
+  );
+  const { context } = pageContext;
+  let page;
   try {
+    page = await context.newPage();
     await navigateToReportPage(
       page,
       url,
@@ -2181,7 +2605,7 @@ async function discoverTabs(browser, url, storageState, resetInitialView, useMid
       initialViewReset,
     };
   } finally {
-    await context.close();
+    await pageContext.close(page);
   }
 }
 
@@ -2200,9 +2624,16 @@ async function extractReportTab(
   dashboardIndex,
   filterScenarioCoordinator,
   filterPlan = null,
+  authStateRecorder = null,
 ) {
-  const context = await browser.newContext(contextOptions(storageState));
-  const page = await context.newPage();
+  const pageContext = await createAutomationPageContext(
+    browser,
+    storageState,
+    browserUsesSharedProfile,
+    authStateRecorder,
+  );
+  const { context } = pageContext;
+  let page;
   const scenarioRequestsAllFeatures =
     Array.isArray(scenarioSteps) &&
     scenarioSteps.some((step) => step?.action === "extract_all_report_features");
@@ -2227,6 +2658,7 @@ async function extractReportTab(
     },
   };
   try {
+    page = await context.newPage();
     await navigateToReportPage(
       page,
       url,
@@ -2472,7 +2904,7 @@ async function extractReportTab(
     report.status = "error";
     report.error = error instanceof Error ? error.message : String(error);
   } finally {
-    await context.close();
+    await pageContext.close(page);
   }
   return report;
 }
@@ -2510,6 +2942,7 @@ async function extractReportTabs(
   resetInitialView,
   filterScenarioCoordinator,
   filterPlan = null,
+  authStateRecorder = null,
 ) {
   const { tabs, initialViewReset } = await discoverTabs(
     browser,
@@ -2517,6 +2950,7 @@ async function extractReportTabs(
     storageState,
     resetInitialView,
     useMidscene,
+    authStateRecorder,
   );
   const extractedTabs = await runWithConcurrency(
     tabs,
@@ -2558,6 +2992,7 @@ async function extractReportTabs(
         dashboardIndex,
         filterScenarioCoordinator,
         filterPlan,
+        authStateRecorder,
       );
       extractedTab.scenarioPlanStatus = planResolution.status;
       if (planResolution.status === "missing") {
@@ -2636,8 +3071,21 @@ const server = http.createServer(async (request, response) => {
         reportSettleMs,
       };
       requestValidated = true;
-      const storageState = process.env.POWERBI_STORAGE_STATE;
-      if (!storageState) {
+      const interactiveAuthTimeoutMs = browserLaunchOptions.headless
+        ? 0
+        : defaultTimeoutMs;
+      let storageState = await getPowerBiStorageState();
+      const localAuthStatePath = !powerBiAuthStateStore && !browserUsesSharedProfile &&
+          interactiveAuthTimeoutMs > 0
+        ? typeof storageState === "string" && storageState
+          ? storageState
+          : path.resolve(root, "..", "auth.json")
+        : null;
+      if (!storageState && localAuthStatePath && fs.existsSync(localAuthStatePath)) {
+        storageState = localAuthStatePath;
+      }
+      let localAuthStatePersisted = false;
+      if (!storageState && !browserUsesSharedProfile && interactiveAuthTimeoutMs === 0) {
         const result = await catchReportLinks({
           ...agentOptions,
           createContext: async () => {
@@ -2647,25 +3095,29 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 200, result);
         return;
       }
-      const storageStateFile = path.isAbsolute(storageState)
-        ? storageState
-        : path.resolve(root, storageState);
-      if (!fs.existsSync(storageStateFile)) {
-        const result = await catchReportLinks({
-          ...agentOptions,
-          createContext: async () => {
-            throw new Error(
-              "The configured POWERBI_STORAGE_STATE file was not found from the worker directory. " +
-              "Update the path and restart the integration UI.",
-            );
-          },
-        });
-        sendJson(response, 200, result);
-        return;
+      if (typeof storageState === "string" && storageState) {
+        if (!fs.existsSync(storageState)) {
+          if (localAuthStatePath) {
+            storageState = undefined;
+          } else {
+            const result = await catchReportLinks({
+              ...agentOptions,
+              createContext: async () => {
+                throw new Error(
+                  "The configured POWERBI_STORAGE_STATE file was not found from the worker directory. " +
+                  "Update the path and restart the integration UI.",
+                );
+              },
+            });
+            sendJson(response, 200, result);
+            return;
+          }
+        }
       }
 
+      const authStateRecorder = createAuthStateRecorder(powerBiAuthStateStore);
       try {
-        browser = await chromium.launch(browserLaunchOptions);
+        browser = await launchAutomationBrowser(storageState || undefined);
       } catch (error) {
         const result = await catchReportLinks({
           ...agentOptions,
@@ -2681,8 +3133,24 @@ const server = http.createServer(async (request, response) => {
 
       const result = await catchReportLinks({
         ...agentOptions,
-        createContext: () => browser.newContext(contextOptions(storageState)),
+        createContext: () => createAutomationContext(
+          browser,
+          storageState,
+          authStateRecorder,
+          localAuthStatePath,
+          (savedPath) => {
+            storageState = savedPath;
+            localAuthStatePersisted = true;
+          },
+        ),
+        sequential: browserUsesSharedProfile || interactiveAuthTimeoutMs > 0,
+        interactiveAuthTimeoutMs,
       });
+      if (authStateRecorder?.hasCapturedState()) {
+        await persistPowerBiAuthState(authStateRecorder);
+        result.authStatePersisted = true;
+      }
+      if (localAuthStatePersisted) result.authStatePersisted = true;
       await browser.close();
       browser = null;
       sendJson(response, 200, result);
@@ -2884,12 +3352,13 @@ const server = http.createServer(async (request, response) => {
         error.statusCode = 422;
         throw error;
       }
-      const tabParallelism = requestedTabParallelism;
-      const storageState = process.env.POWERBI_STORAGE_STATE;
+      const tabParallelism = browserUsesSharedProfile ? 1 : requestedTabParallelism;
+      const storageState = await getPowerBiStorageState();
+      const authStateRecorder = createAuthStateRecorder(powerBiAuthStateStore);
       const runArtifacts = body.scenarioDiscovery === true
         ? null
         : createRunArtifacts();
-      const browser = await chromium.launch(browserLaunchOptions);
+      const browser = await launchAutomationBrowser(storageState);
       try {
         const filterScenarioCoordinator = createFilterScenarioCoordinator({
           timeoutMs: 600_000,
@@ -2912,8 +3381,17 @@ const server = http.createServer(async (request, response) => {
               body.scenarioDiscovery !== true,
               filterScenarioCoordinator,
               filterPlan,
+              authStateRecorder,
             );
-        const reports = await runDashboardsConcurrently(urls, extractDashboard);
+        let reports;
+        if (browserUsesSharedProfile) {
+          reports = [];
+          for (let dashboardIndex = 0; dashboardIndex < urls.length; dashboardIndex += 1) {
+            reports.push(await extractDashboard(urls[dashboardIndex], dashboardIndex));
+          }
+        } else {
+          reports = await runDashboardsConcurrently(urls, extractDashboard);
+        }
         const reportTabs = reports.flatMap((report, dashboardIndex) =>
           Array.isArray(report.tabs)
             ? report.tabs.map((tab) => ({
@@ -3043,6 +3521,10 @@ const server = http.createServer(async (request, response) => {
           })),
           reports,
         };
+        if (authStateRecorder && domValidationStatus === "passed") {
+          await persistPowerBiAuthState(authStateRecorder);
+          result.authStatePersisted = true;
+        }
         if (runArtifacts) result.savedRun = saveRun(body, result, runArtifacts);
         sendJson(response, 200, result);
       } finally {
@@ -3080,9 +3562,16 @@ export {
   DRILL_DOWN_CONTROL_SELECTOR,
   DRILL_UP_CONTROL_SELECTOR,
   extractDom,
+  getBrowserProfileDirectory,
+  getBrowserUserDataDir,
+  getBrowserExtensionEndpoint,
+  getBrowserEngine,
   getBrowserContextOptions,
   getBrowserLaunchOptions,
+  createAutomationContext,
+  createAutomationPageContext,
   isBrowserHeadless,
+  launchAutomationBrowser,
   isFilterPlanWorkflowEnabled,
   isFilterPlanWorkflowRequested,
   navigateToReportPage,

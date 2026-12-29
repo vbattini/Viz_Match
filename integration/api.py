@@ -855,11 +855,120 @@ async def extract_scenario(request: ExtractionRequest | None = None) -> dict[str
     return await extract(request)
 
 
+RUN_ID_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z")
+RUN_HISTORY_LIMIT = 50
+RUN_HISTORY_ARTIFACTS = (
+    "scenario_generation.yml",
+    "comparison.json",
+    "final_report.xlsx",
+    "visual_differences_report.xlsx",
+    DOCX_REPORT_FILENAME,
+    HIERARCHY_EXPORTS_ARCHIVE_FILENAME,
+)
+
+
+def _read_run_history_json(path: Path) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        logger.exception("Could not read saved run history file %s", path)
+        raise HTTPException(
+            status_code=500,
+            detail="Saved run history could not be read.",
+        ) from error
+    if not isinstance(payload, dict):
+        logger.error("Saved run history file is not a JSON object: %s", path)
+        raise HTTPException(
+            status_code=500,
+            detail="Saved run history contains an invalid record.",
+        )
+    return payload
+
+
+@app.get("/api/runs")
+def list_runs() -> dict[str, Any]:
+    runs_directory = ROOT.parent / "output" / "runs"
+    try:
+        run_directories = sorted(
+            (
+                path
+                for path in runs_directory.iterdir()
+                if path.is_dir()
+                and not path.is_symlink()
+                and RUN_ID_PATTERN.fullmatch(path.name)
+            ),
+            key=lambda path: path.name,
+            reverse=True,
+        )
+    except FileNotFoundError:
+        return {"runs": [], "totalCount": 0}
+    except OSError as error:
+        logger.exception("Could not list saved validation runs")
+        raise HTTPException(
+            status_code=500,
+            detail="Saved run history could not be loaded.",
+        ) from error
+
+    total_count = len(run_directories)
+    runs = []
+    for run_directory in run_directories[:RUN_HISTORY_LIMIT]:
+        request = _read_run_history_json(run_directory / "request.json")
+        comparison = _read_run_history_json(run_directory / "comparison.json")
+        scenario_generation = (
+            request.get("scenarioGeneration")
+            if request is not None
+            else None
+        )
+        generation_watchdog = (
+            scenario_generation.get("scenarioWatchdog")
+            if isinstance(scenario_generation, dict)
+            else None
+        )
+        scenario_status = (
+            generation_watchdog.get("status")
+            if isinstance(generation_watchdog, dict)
+            else None
+        )
+        if not isinstance(scenario_status, str) or not scenario_status:
+            scenario_status = "Not recorded"
+
+        if comparison is None:
+            result_status = "Incomplete"
+        else:
+            result_status = comparison.get("status")
+            if (
+                not isinstance(result_status, str)
+                or result_status not in {"Pass", "Fail", "Unable to Verify"}
+            ):
+                result_status = "Unable to Verify"
+
+        def page_count(field: str) -> int | None:
+            value = (comparison or {}).get(field)
+            return value if type(value) is int and value >= 0 else None
+
+        runs.append({
+            "runId": run_directory.name,
+            "status": result_status,
+            "scenarioStatus": scenario_status,
+            "basePageCount": page_count("tab_count_a"),
+            "comparePageCount": page_count("tab_count_b"),
+            "artifacts": [
+                filename
+                for filename in RUN_HISTORY_ARTIFACTS
+                if (run_directory / filename).is_file()
+            ],
+        })
+    return {"runs": runs, "totalCount": total_count}
+
+
 @app.get("/api/runs/{run_id}/artifacts/{filename}")
 async def get_run_artifact(run_id: str, filename: str) -> FileResponse:
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z", run_id):
+    if not RUN_ID_PATTERN.fullmatch(run_id):
         raise HTTPException(status_code=404, detail="Run artifact not found.")
     if filename not in {
+        "scenario_generation.yml",
         "comparison.json",
         "final_report.xlsx",
         "visual_differences_report.xlsx",
@@ -875,6 +984,7 @@ async def get_run_artifact(run_id: str, filename: str) -> FileResponse:
         ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         ".zip": "application/zip",
+        ".yml": "text/yaml",
     }
     media_type = media_types[Path(filename).suffix]
     return FileResponse(artifact_path, media_type=media_type, filename=filename)

@@ -116,31 +116,92 @@ function workspaceNameMatches(actualName, expectedName) {
   return actual === expected || normalizeName(stripEnvironmentSuffix(actualName)) === expected;
 }
 
-async function navigateToHome(page, homeUrl, timeoutMs) {
+export async function navigateToHome(
+  page,
+  homeUrl,
+  timeoutMs,
+  interactiveAuthTimeoutMs = 0,
+  onAuthenticated = () => {},
+) {
   let currentUrl;
   try {
     currentUrl = new URL(page.url());
   } catch {
     throw new Error("The Power BI browser page has no valid URL.");
   }
-  if (currentUrl.pathname.replace(/\/+$/, "") === "/home") return;
+  const homeOrigin = new URL(homeUrl).origin;
+  const isHomeUrl = (url) =>
+    url.origin === homeOrigin && url.pathname.replace(/\/+$/, "") === "/home";
 
   const homeItem = page.getByRole("menuitem", { name: "Home", exact: true }).first();
+  const workspacesItem = page.getByRole("menuitem", {
+    name: "Workspaces",
+    exact: true,
+  }).first();
+  const workspaceSearch = page.getByRole("textbox", {
+    name: "Workspace search",
+    exact: true,
+  }).first();
+  const tenantAccessError = typeof page.getByText === "function"
+    ? page.getByText(/Selected user account does not exist in tenant/i).first()
+    : null;
+  const hasWorkspaceNavigation = async () =>
+    (await isVisible(workspacesItem)) || (await isVisible(workspaceSearch));
+  const hasTenantAccessError = async () =>
+    tenantAccessError ? await isVisible(tenantAccessError) : false;
   const shellTimeoutMs = Math.min(timeoutMs, 15_000);
-  const deadline = Date.now() + shellTimeoutMs;
-  while (!(await isVisible(homeItem)) && Date.now() < deadline) {
+  const waitTimeoutMs = Math.min(
+    timeoutMs,
+    Math.max(shellTimeoutMs, interactiveAuthTimeoutMs),
+  );
+  const deadline = Date.now() + waitTimeoutMs;
+  let homeItemVisible = false;
+  while (Date.now() < deadline) {
+    if (await hasTenantAccessError()) {
+      throw new Error(
+        "Microsoft rejected the selected account because it is not a member of this Power BI tenant. " +
+        "Choose an authorized account or ask the tenant administrator to add it as a guest.",
+      );
+    }
+    try {
+      currentUrl = new URL(page.url());
+    } catch {
+      currentUrl = null;
+    }
+    if (currentUrl && isHomeUrl(currentUrl) && await hasWorkspaceNavigation()) {
+      onAuthenticated();
+      return;
+    }
+    if (await isVisible(homeItem)) {
+      homeItemVisible = true;
+      break;
+    }
     await page.waitForTimeout(250);
   }
-  if (!(await isVisible(homeItem))) {
+  if (!homeItemVisible) {
     throw new Error(
       `Power BI Home navigation did not appear on ${await pageLocationSummary(page)}. ` +
-      "Check the authenticated storage state and Power BI tenant access.",
+      (interactiveAuthTimeoutMs > 0
+        ? "Complete Microsoft sign-in in the visible browser and confirm Power BI tenant access."
+        : "Check the authenticated storage state and Power BI tenant access."),
     );
   }
   await homeItem.click({ timeout: shellTimeoutMs });
   await page.waitForURL(
-    (url) => url.pathname.replace(/\/+$/, "") === "/home",
+    isHomeUrl,
     { timeout: shellTimeoutMs },
+  );
+  const workspaceDeadline = Date.now() + shellTimeoutMs;
+  while (Date.now() < workspaceDeadline) {
+    if (await hasWorkspaceNavigation()) {
+      onAuthenticated();
+      return;
+    }
+    await page.waitForTimeout(250);
+  }
+  throw new Error(
+    `Power BI Workspaces navigation did not appear on ${await pageLocationSummary(page)}. ` +
+    "Check the authenticated storage state and Power BI tenant access.",
   );
 }
 
@@ -348,6 +409,7 @@ async function inspectWorkspaceCandidate(page, candidateName, options) {
     timeoutMs,
     reportSettleMs,
     renderWaiter,
+    interactiveAuthTimeoutMs,
   } = options;
   const workspaceSearch = await openWorkspacePanel(page, timeoutMs);
   const workspaces = await findWorkspaceButtons(
@@ -516,6 +578,7 @@ async function discoverEnvironment(options) {
     timeoutMs,
     reportSettleMs,
     renderWaiter,
+    interactiveAuthTimeoutMs,
   } = options;
   const defaultResult = sideResult(environment, semanticModelName, reportName);
   let context;
@@ -530,7 +593,13 @@ async function discoverEnvironment(options) {
 
     for (const candidateName of workspaceCandidates) {
       try {
-        await navigateToHome(page, homeUrl, timeoutMs);
+        await navigateToHome(
+          page,
+          homeUrl,
+          timeoutMs,
+          interactiveAuthTimeoutMs,
+          () => context.markAuthenticated?.(),
+        );
         const outcome = await inspectWorkspaceCandidate(page, candidateName, {
           environment,
           semanticModelName,
@@ -624,6 +693,8 @@ export async function catchReportLinks({
   timeoutMs = 300_000,
   reportSettleMs = 5_000,
   renderWaiter = waitForReportRender,
+  sequential = false,
+  interactiveAuthTimeoutMs = 0,
 }) {
   const requiredInputs = { workspaceName, reportName };
   for (const [name, value] of Object.entries(requiredInputs)) {
@@ -649,22 +720,43 @@ export async function catchReportLinks({
     timeoutMs,
     reportSettleMs,
     renderWaiter,
+    interactiveAuthTimeoutMs,
   };
 
-  const [source, target] = await Promise.all([
+  const discover = (environment, workspaceCandidates, reportName) =>
     discoverEnvironment({
       ...commonOptions,
-      environment: "Snowflake",
-      workspaceCandidates: createSnowflakeWorkspaceCandidates(workspace),
-      reportName: sourceReportName,
-    }),
-    discoverEnvironment({
-      ...commonOptions,
-      environment: "GCP",
-      workspaceCandidates: createGcpWorkspaceCandidates(workspace),
-      reportName: targetReportName,
-    }),
-  ]);
+      environment,
+      workspaceCandidates,
+      reportName,
+    });
+  let source;
+  let target;
+  if (sequential) {
+    source = await discover(
+      "Snowflake",
+      createSnowflakeWorkspaceCandidates(workspace),
+      sourceReportName,
+    );
+    target = await discover(
+      "GCP",
+      createGcpWorkspaceCandidates(workspace),
+      targetReportName,
+    );
+  } else {
+    [source, target] = await Promise.all([
+      discover(
+        "Snowflake",
+        createSnowflakeWorkspaceCandidates(workspace),
+        sourceReportName,
+      ),
+      discover(
+        "GCP",
+        createGcpWorkspaceCandidates(workspace),
+        targetReportName,
+      ),
+    ]);
+  }
   const verified = source.verified && target.verified;
   const errors = [source, target]
     .filter((result) => !result.verified)

@@ -1,4 +1,5 @@
 import base64
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +24,7 @@ from api import (
     catch_report_links,
     generate_scenario,
     get_run_artifact,
+    list_runs,
     scenario,
 )
 from docx_report import DOCX_REPORT_FILENAME
@@ -486,6 +488,114 @@ class ExtractionRequestTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.media_type, "application/zip")
         self.assertEqual(response.filename, HIERARCHY_EXPORTS_ARCHIVE_FILENAME)
+        self.assertEqual(Path(response.path), artifact)
+
+class RunHistoryTests(unittest.TestCase):
+    def test_run_history_is_empty_when_no_runs_have_been_saved(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patch("api.ROOT", Path(temporary_directory) / "integration"):
+                history = list_runs()
+
+        self.assertEqual(history, {"runs": [], "totalCount": 0})
+
+    def test_run_history_returns_safe_summaries_and_marks_incomplete_runs(self):
+        completed_run_id = "2026-11-24T05-35-25-343Z"
+        incomplete_run_id = "2026-11-23T05-35-25-343Z"
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory) / "integration"
+            runs_directory = root.parent / "output" / "runs"
+            completed_directory = runs_directory / completed_run_id
+            incomplete_directory = runs_directory / incomplete_run_id
+            completed_directory.mkdir(parents=True)
+            incomplete_directory.mkdir()
+            (completed_directory / "extraction_result.json").write_text(
+                "Large extraction snapshots are not history metadata.",
+                encoding="utf-8",
+            )
+            (completed_directory / "request.json").write_text(
+                json.dumps({
+                    "scenarioGeneration": {
+                        "scenarioWatchdog": {"status": "validated"},
+                    },
+                    "dashboard_a": "https://app.powerbi.com/private-source",
+                    "dashboard_b": "https://app.powerbi.com/private-target",
+                }),
+                encoding="utf-8",
+            )
+            (completed_directory / "comparison.json").write_text(
+                json.dumps({
+                    "status": "Pass",
+                    "tab_count_a": 2,
+                    "tab_count_b": 3,
+                    "dashboard_a": "https://app.powerbi.com/private-source",
+                }),
+                encoding="utf-8",
+            )
+            (completed_directory / "scenario_generation.yml").write_text(
+                "scenarios: []\n",
+                encoding="utf-8",
+            )
+            (completed_directory / "visual_differences_report.xlsx").write_bytes(b"xlsx")
+            with patch("api.ROOT", root):
+                history = list_runs()
+
+        self.assertEqual(history["totalCount"], 2)
+        self.assertEqual(history["runs"][0], {
+            "runId": completed_run_id,
+            "status": "Pass",
+            "scenarioStatus": "validated",
+            "basePageCount": 2,
+            "comparePageCount": 3,
+            "artifacts": [
+                "scenario_generation.yml",
+                "comparison.json",
+                "visual_differences_report.xlsx",
+            ],
+        })
+        self.assertEqual(history["runs"][1]["status"], "Incomplete")
+        serialized_history = json.dumps(history)
+        self.assertNotIn("private-source", serialized_history)
+        self.assertNotIn("private-target", serialized_history)
+
+    def test_run_history_limits_results_to_the_most_recent_fifty(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory) / "integration"
+            runs_directory = root.parent / "output" / "runs"
+            for millisecond in range(51):
+                run_id = f"2026-11-24T05-35-25-{millisecond:03d}Z"
+                (runs_directory / run_id).mkdir(parents=True, exist_ok=True)
+            with patch("api.ROOT", root):
+                history = list_runs()
+
+        self.assertEqual(history["totalCount"], 51)
+        self.assertEqual(len(history["runs"]), 50)
+        self.assertEqual(history["runs"][0]["runId"], "2026-11-24T05-35-25-050Z")
+        self.assertEqual(history["runs"][-1]["runId"], "2026-11-24T05-35-25-001Z")
+
+    def test_scenario_yaml_artifact_endpoint_serves_saved_scenario(self):
+        run_id = "2026-11-24T05-35-25-343Z"
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory) / "integration"
+            artifact = (
+                root.parent
+                / "output"
+                / "runs"
+                / run_id
+                / "scenario_generation.yml"
+            )
+            artifact.parent.mkdir(parents=True)
+            artifact.write_text("scenarios: []\n", encoding="utf-8")
+            with patch("api.ROOT", root):
+                response_coroutine = get_run_artifact(run_id, "scenario_generation.yml")
+                try:
+                    response_coroutine.send(None)
+                except StopIteration as completed:
+                    response = completed.value
+                else:
+                    self.fail("The artifact endpoint unexpectedly awaited.")
+
+        self.assertEqual(response.media_type, "text/yaml")
+        self.assertEqual(response.filename, "scenario_generation.yml")
         self.assertEqual(Path(response.path), artifact)
 
 

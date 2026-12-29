@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
 import {
@@ -7,6 +10,13 @@ import {
   DRILL_DOWN_CONTROL_SELECTOR,
   DRILL_UP_CONTROL_SELECTOR,
   extractDom,
+  launchAutomationBrowser,
+  createAutomationContext,
+  createAutomationPageContext,
+  getBrowserExtensionEndpoint,
+  getBrowserProfileDirectory,
+  getBrowserUserDataDir,
+  getBrowserEngine,
   getBrowserContextOptions,
   getBrowserLaunchOptions,
   isBrowserHeadless,
@@ -23,7 +33,8 @@ test("defaults to headless mode unless explicitly disabled", () => {
   assert.equal(isBrowserHeadless(" FALSE "), false);
 });
 
-test("uses Microsoft Edge only for headed runs", () => {
+test("defaults to Microsoft Edge for headed runs", () => {
+  assert.equal(getBrowserEngine(undefined), "chromium");
   assert.deepEqual(getBrowserLaunchOptions(undefined), { headless: true });
   assert.deepEqual(getBrowserLaunchOptions("true"), { headless: true });
   assert.deepEqual(getBrowserLaunchOptions("false"), {
@@ -31,6 +42,385 @@ test("uses Microsoft Edge only for headed runs", () => {
     channel: "msedge",
     args: ["--start-maximized"],
   });
+});
+
+test("supports Playwright Firefox with headed and headless launch options", () => {
+  assert.equal(getBrowserEngine(" firefox "), "firefox");
+  assert.deepEqual(getBrowserLaunchOptions("false", "", "firefox"), {
+    headless: false,
+  });
+  assert.deepEqual(getBrowserLaunchOptions("true", "", "firefox"), {
+    headless: true,
+  });
+  assert.throws(
+    () => getBrowserLaunchOptions("false", "Island.exe", "firefox"),
+    /PBI_BROWSER_EXECUTABLE_PATH is supported only with the Chromium engine/,
+  );
+  assert.throws(
+    () => getBrowserLaunchOptions("false", "", "webkit"),
+    /Unsupported PBI_BROWSER_ENGINE/,
+  );
+});
+
+test("uses a configured Chromium-compatible executable for headed runs", () => {
+  const chromeExecutable = String.raw`C:\Program Files\Google\Chrome\Application\chrome.exe`;
+  assert.deepEqual(getBrowserLaunchOptions("false", chromeExecutable), {
+    headless: false,
+    executablePath: chromeExecutable,
+    args: ["--start-maximized"],
+  });
+  assert.deepEqual(getBrowserLaunchOptions("false", ` ${chromeExecutable} `), {
+    headless: false,
+    executablePath: chromeExecutable,
+    args: ["--start-maximized"],
+  });
+});
+
+test("adds Island's start-menu launch switch for headed runs", () => {
+  const islandExecutable = String.raw`C:\Program Files\Island\Island\Application\Island.exe`;
+  assert.deepEqual(getBrowserLaunchOptions("false", islandExecutable), {
+    headless: false,
+    executablePath: islandExecutable,
+    args: ["--start-maximized", "--source-shortcut-location=start-menu"],
+  });
+  assert.deepEqual(getBrowserLaunchOptions("false", ` ${islandExecutable} `), {
+    headless: false,
+    executablePath: islandExecutable,
+    args: ["--start-maximized", "--source-shortcut-location=start-menu"],
+  });
+  assert.deepEqual(getBrowserLaunchOptions("true", islandExecutable), {
+    headless: true,
+  });
+});
+
+test("selects a persistent Chromium profile when configured", () => {
+  const chromeUserDataDir = String.raw`C:\Users\VijayBattini\AppData\Local\Google\Chrome\User Data`;
+  const chromeExecutable = String.raw`C:\Program Files\Google\Chrome\Application\chrome.exe`;
+
+  assert.equal(getBrowserUserDataDir(""), null);
+  assert.equal(getBrowserUserDataDir(chromeUserDataDir), path.resolve(chromeUserDataDir));
+  assert.equal(getBrowserUserDataDir(`"${chromeUserDataDir}"`), path.resolve(chromeUserDataDir));
+  assert.equal(getBrowserProfileDirectory(undefined), "Default");
+  assert.equal(getBrowserProfileDirectory(" Profile 2 "), "Profile 2");
+  assert.deepEqual(
+    getBrowserLaunchOptions("false", chromeExecutable, "chromium", "Profile 2"),
+    {
+      headless: false,
+      args: ["--start-maximized", "--profile-directory=Profile 2"],
+      executablePath: chromeExecutable,
+    },
+  );
+  assert.throws(
+    () => getBrowserProfileDirectory("..\\Other"),
+    /single profile folder name/,
+  );
+});
+
+test("rejects an executable path used as a persistent browser profile", () => {
+  assert.throws(
+    () => getBrowserUserDataDir(
+      String.raw`"C:\Program Files\Island\Island\Application\Island.exe"`,
+    ),
+    /user-data directory, not its executable/,
+  );
+  assert.throws(
+    () => getBrowserUserDataDir(
+      String.raw`C:\Users\VijayBattini\Pictures\test3\integration\"C:\Program Files\Island\Island\Application`,
+    ),
+    /unquoted directory path/,
+  );
+  assert.throws(
+    () => getBrowserProfileDirectory("Island.exe"),
+    /Island\.exe belongs in PBI_BROWSER_EXECUTABLE_PATH/,
+  );
+});
+
+test("rejects a Program Files installation directory as a persistent profile", () => {
+  assert.throws(
+    () => getBrowserUserDataDir(String.raw`C:\Program Files\Island\Island`),
+    /points under Program Files/,
+  );
+});
+
+test("rejects a Start Menu shortcut as a persistent browser profile", () => {
+  assert.throws(
+    () => getBrowserUserDataDir(
+      String.raw`C:\ProgramData\Microsoft\Windows\Start Menu\Programs`,
+    ),
+    /points to the Windows Start Menu/,
+  );
+  assert.throws(
+    () => getBrowserProfileDirectory("Island.lnk"),
+    /Windows shortcut, not a profile folder/,
+  );
+});
+
+test("validates Playwright Extension endpoints for Chrome and Edge profiles", () => {
+  assert.equal(getBrowserExtensionEndpoint(""), null);
+  assert.equal(
+    getBrowserExtensionEndpoint(" extension://chrome/Profile%201 "),
+    "extension://chrome/Profile%201",
+  );
+  assert.equal(
+    getBrowserExtensionEndpoint("extension://msedge/Default"),
+    "extension://msedge/Default",
+  );
+  const customChromiumEndpoint =
+    "extension://chromium?executablePath=C%3A%5CIsland%5CIsland.exe&userDataDir=C%3A%5CProfiles%5CIsland";
+  assert.equal(
+    getBrowserExtensionEndpoint(customChromiumEndpoint),
+    customChromiumEndpoint,
+  );
+  assert.throws(
+    () => getBrowserExtensionEndpoint("https://chrome/Default"),
+    /PBI_BROWSER_EXTENSION_ENDPOINT must be a Playwright Extension URL/,
+  );
+  assert.throws(
+    () => getBrowserExtensionEndpoint("extension://firefox/Default"),
+    /must target a supported Chromium profile/,
+  );
+  assert.throws(
+    () => getBrowserExtensionEndpoint("extension://chrome/Profile%2F2"),
+    /must target a supported Chromium profile/,
+  );
+});
+
+test("uses the attached profile context and closes only automation-owned pages", async () => {
+  const grantedPermissions = [];
+  const existingPage = {
+    closed: false,
+    isClosed() {
+      return this.closed;
+    },
+    async close() {
+      this.closed = true;
+    },
+  };
+  const automationPage = {
+    closed: false,
+    isClosed() {
+      return this.closed;
+    },
+    async close() {
+      this.closed = true;
+    },
+  };
+  let contextClosed = false;
+  const context = {
+    pages: () => [existingPage, automationPage],
+    async newPage() {
+      return automationPage;
+    },
+    async grantPermissions(permissions, options) {
+      grantedPermissions.push([permissions, options]);
+    },
+    async close() {
+      contextClosed = true;
+    },
+  };
+  const browser = { contexts: () => [context] };
+  const pageContext = await createAutomationPageContext(browser, undefined, true);
+  const page = await pageContext.context.newPage();
+  await pageContext.close(page);
+
+  assert.equal(pageContext.context, context);
+  assert.equal(automationPage.closed, true);
+  assert.equal(existingPage.closed, false);
+  assert.equal(contextClosed, false);
+  assert.deepEqual(
+    grantedPermissions,
+    getBrowserEngine(process.env.PBI_BROWSER_ENGINE) === "chromium"
+      ? [[["local-network-access"], { origin: "https://app.powerbi.com" }]]
+      : [],
+  );
+});
+
+test("grants local-network access only to Power BI in owned Chromium contexts", async () => {
+  const grantedPermissions = [];
+  const context = {
+    async grantPermissions(permissions, options) {
+      grantedPermissions.push([permissions, options]);
+    },
+    async close() {},
+  };
+  const browser = {
+    async newContext() {
+      return context;
+    },
+  };
+  const pageContext = await createAutomationPageContext(browser, undefined, false);
+  await pageContext.close();
+
+  assert.deepEqual(
+    grantedPermissions,
+    getBrowserEngine(process.env.PBI_BROWSER_ENGINE) === "chromium"
+      ? [[["local-network-access"], { origin: "https://app.powerbi.com" }]]
+      : [],
+  );
+});
+
+test("retains browser authentication state in a persistent profile directory", async () => {
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), "viz-match-browser-profile-"));
+  let context;
+  try {
+    context = await launchAutomationBrowser(
+      undefined,
+      userDataDir,
+      { headless: true },
+    );
+    await context.addCookies([{
+      name: "profile-session-check",
+      value: "persisted",
+      url: "https://powerbi.test",
+      expires: Math.floor(Date.now() / 1000) + 3600,
+    }]);
+    await context.close();
+    context = await launchAutomationBrowser(
+      undefined,
+      userDataDir,
+      { headless: true },
+    );
+
+    assert.equal(
+      (await context.cookies("https://powerbi.test"))
+        .find(({ name }) => name === "profile-session-check")?.value,
+      "persisted",
+    );
+  } finally {
+    if (context) await context.close();
+    await fs.rm(userDataDir, { recursive: true, force: true });
+  }
+});
+
+test("captures auth state before closing a fresh browser context", async () => {
+  const calls = [];
+  const context = {
+    async storageState() {
+      calls.push("capture");
+      return { cookies: [], origins: [] };
+    },
+    async close() {
+      calls.push("close");
+    },
+  };
+  const browser = {
+    async newContext() {
+      return context;
+    },
+  };
+  const authStateRecorder = {
+    async capture(capturedContext) {
+      assert.equal(capturedContext, context);
+      await capturedContext.storageState();
+    },
+  };
+  const pageContext = await createAutomationPageContext(
+    browser,
+    undefined,
+    false,
+    authStateRecorder,
+  );
+
+  await pageContext.close();
+
+  assert.deepEqual(calls, ["capture", "close"]);
+});
+
+test("does not save a local auth file before Power BI authentication is verified", async () => {
+  let storageStateCalls = 0;
+  let savedPath = null;
+  const context = {
+    async storageState() {
+      storageStateCalls += 1;
+    },
+    async close() {},
+  };
+  const automationContext = await createAutomationContext(
+    { async newContext() { return context; } },
+    undefined,
+    null,
+    path.join(os.tmpdir(), "viz-match-auth-state-test.json"),
+    (filePath) => { savedPath = filePath; },
+    false,
+  );
+
+  await automationContext.close();
+
+  assert.equal(storageStateCalls, 0);
+  assert.equal(savedPath, null);
+});
+
+test("saves local auth state after Power BI authentication is verified", async () => {
+  const authStatePath = path.join(os.tmpdir(), "viz-match-auth-state-test.json");
+  const calls = [];
+  const context = {
+    async storageState(options) {
+      calls.push(["save", options.path]);
+    },
+    async close() {
+      calls.push(["close"]);
+    },
+  };
+  let savedPath = null;
+  const automationContext = await createAutomationContext(
+    { async newContext() { return context; } },
+    undefined,
+    null,
+    authStatePath,
+    (filePath) => { savedPath = filePath; },
+    false,
+  );
+
+  automationContext.markAuthenticated();
+  await automationContext.close();
+
+  assert.deepEqual(calls, [["save", authStatePath], ["close"]]);
+  assert.equal(savedPath, authStatePath);
+});
+
+test("captures Secret Manager auth state only after Power BI authentication is verified", async () => {
+  const captures = [];
+  const contexts = [];
+  const authStateRecorder = {
+    async capture(context) {
+      captures.push(context);
+      await context.storageState();
+    },
+  };
+  const browser = {
+    async newContext() {
+      const context = {
+        async storageState() {},
+        async close() {},
+      };
+      contexts.push(context);
+      return context;
+    },
+  };
+
+  const unverifiedContext = await createAutomationContext(
+    browser,
+    undefined,
+    authStateRecorder,
+    null,
+    null,
+    false,
+  );
+  await unverifiedContext.close();
+  assert.deepEqual(captures, []);
+
+  const verifiedContext = await createAutomationContext(
+    browser,
+    undefined,
+    authStateRecorder,
+    null,
+    null,
+    false,
+  );
+  verifiedContext.markAuthenticated();
+  await verifiedContext.close();
+
+  assert.deepEqual(captures, [contexts[1]]);
 });
 
 test("uses the display viewport in headed mode and fixed capture size headlessly", () => {
